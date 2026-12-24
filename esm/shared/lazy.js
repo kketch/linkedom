@@ -7,7 +7,7 @@ const load = createRequire ? createRequire(import.meta.url) : null;
 const loaded = new Map;
 
 /**
- * @param {'css-select'|'cssomnom/parse'} name
+ * @param {'css-select'|'cssomnom/parse'|'htmlparser2'} name
  */
 export const lazy = name => {
   let module = loaded.get(name);

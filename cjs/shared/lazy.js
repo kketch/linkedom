@@ -8,7 +8,7 @@ const load = createRequire ? createRequire(({url: require('url').pathToFileURL(_
 const loaded = new Map;
 
 /**
- * @param {'css-select'|'cssomnom/parse'} name
+ * @param {'css-select'|'cssomnom/parse'|'htmlparser2'} name
  */
 const lazy = name => {
   let module = loaded.get(name);
