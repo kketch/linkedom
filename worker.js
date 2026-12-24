@@ -2636,7 +2636,7 @@ const setAttribute = (element, attribute) => {
   attribute.ownerElement = element;
   knownSiblings(element, attribute, element[NEXT]);
   if (name === 'class')
-    element.className = value;
+    element[CLASS_LIST] = null;
   attributeChangedCallback(element, name, null);
   attributeChangedCallback$1(element, name, null, value);
 };
@@ -2737,10 +2737,6 @@ function invokeListeners({currentTarget, target}) {
  */
 class DOMEventTarget {
 
-  constructor() {
-    wm.set(this, new Map);
-  }
-
   /**
    * @protected
    */
@@ -2749,7 +2745,8 @@ class DOMEventTarget {
   }
 
   addEventListener(type, listener, options) {
-    const map = wm.get(this);
+    let map = wm.get(this);
+    if (!map) wm.set(this, map = new Map);
     if (!map.has(type)) 
       map.set(type, new Map);
     map.get(type).set(listener, options);
@@ -2757,7 +2754,7 @@ class DOMEventTarget {
 
   removeEventListener(type, listener) {
     const map = wm.get(this);
-    if (map.has(type)) {
+    if (map && map.has(type)) {
       const listeners = map.get(type);
       if (listeners.delete(listener) && !listeners.size)
         map.delete(type);
@@ -2978,6 +2975,7 @@ const {replace} = '';
 
 // escape
 const ca = /[<>&\xA0]/g;
+const has = /[<>&\xA0]/;
 
 const esca = {
   '\xA0': '&#160;',
@@ -2995,7 +2993,8 @@ const pe = m => esca[m];
  *  the input type is unexpected, except for boolean and numbers,
  *  converted as string.
  */
-const escape = es => replace.call(es, ca, pe);
+const escape = es => typeof es === 'string' && !has.test(es) ?
+  es : replace.call(es, ca, pe);
 
 const QUOTE = /"/g;
 
@@ -3988,7 +3987,7 @@ function existsOne$1(test, nodes) {
  * @param nodes Array of nodes to search.
  * @returns All nodes passing `test`.
  */
-function findAll$1(test, nodes) {
+function findAll$2(test, nodes) {
     const result = [];
     const nodeStack = [Array.isArray(nodes) ? nodes : [nodes]];
     const indexStack = [0];
@@ -5133,7 +5132,7 @@ var DomUtils = /*#__PURE__*/Object.freeze({
     existsOne: existsOne$1,
     filter: filter,
     find: find,
-    findAll: findAll$1,
+    findAll: findAll$2,
     findOne: findOne$2,
     getAttributeValue: getAttributeValue$1,
     getChildren: getChildren$1,
@@ -5383,6 +5382,45 @@ const attributeRules = {
  * @param options - Options for querying the document.
  * @returns All matching elements.
  */
+function findAll$1(query, nodes, options) {
+    const { adapter, xmlMode = false } = options;
+    const result = [];
+    /** Stack of the arrays we are looking at. */
+    const nodeStack = [nodes];
+    /** Stack of the indices within the arrays. */
+    const indexStack = [0];
+    for (;;) {
+        // First, check if the current array has any more elements to look at.
+        if (indexStack[0] >= nodeStack[0].length) {
+            // If we have no more arrays to look at, we are done.
+            if (nodeStack.length === 1) {
+                return result;
+            }
+            nodeStack.shift();
+            indexStack.shift();
+            // Loop back to the start to continue with the next array.
+            continue;
+        }
+        const element = nodeStack[0][indexStack[0]++];
+        if (!adapter.isTag(element)) {
+            continue;
+        }
+        if (query(element)) {
+            result.push(element);
+        }
+        if (xmlMode || adapter.getName(element) !== "template") {
+            /*
+             * Add the children to the stack. We are depth-first, so this is
+             * the next array we look at.
+             */
+            const children = adapter.getChildren(element);
+            if (children.length > 0) {
+                nodeStack.unshift(children);
+                indexStack.unshift(0);
+            }
+        }
+    }
+}
 /**
  * Find the first element matching the query. If not in XML mode, the query will ignore
  * the contents of `<template>` elements.
@@ -6522,6 +6560,68 @@ function compile(selector, options, context) {
 function _compileUnsafe(selector, options, context) {
     return compileToken(typeof selector === "string" ? parse$3(selector) : selector, convertOptionFormats(options), context);
 }
+function getSelectorFunction(searchFunction) {
+    return function select(query, elements, options) {
+        const convertedOptions = convertOptionFormats(options);
+        if (typeof query !== "function") {
+            query = _compileUnsafe(query, convertedOptions, elements);
+        }
+        const filteredElements = prepareContext(elements, convertedOptions.adapter, query.shouldTestNextSiblings);
+        return searchFunction(query, filteredElements, convertedOptions);
+    };
+}
+/**
+ * Normalize a query context and optionally include next siblings.
+ * @param elements Elements to test against sibling-dependent selectors.
+ * @param adapter Adapter implementation used for DOM operations.
+ * @param shouldTestNextSiblings Whether sibling combinators should include following siblings.
+ */
+function prepareContext(elements, adapter, shouldTestNextSiblings = false) {
+    /*
+     * Add siblings if the query requires them.
+     * See https://github.com/fb55/css-select/pull/43#issuecomment-225414692
+     */
+    if (shouldTestNextSiblings) {
+        elements = appendNextSiblings(elements, adapter);
+    }
+    return Array.isArray(elements)
+        ? adapter.removeSubsets(elements)
+        : adapter.getChildren(elements);
+}
+function appendNextSiblings(element, adapter) {
+    // Order matters because jQuery seems to check the children before the siblings
+    const elements = Array.isArray(element) ? [...element] : [element];
+    const elementsLength = elements.length;
+    for (let index = 0; index < elementsLength; index++) {
+        const nextSiblings = getNextSiblings(elements[index], adapter);
+        elements.push(...nextSiblings);
+    }
+    return elements;
+}
+/**
+ * @template Node The generic Node type for the DOM adapter being used.
+ * @template ElementNode The Node type for elements for the DOM adapter being used.
+ * @param elems Elements to query. If it is an element, its children will be queried.
+ * @param query can be either a CSS selector string or a compiled query function.
+ * @param [options] options for querying the document.
+ * @see compile for supported selector queries.
+ * @returns All matching elements.
+ */
+const selectAll = getSelectorFunction((query, elements, options) => query === falseFunc || !elements || elements.length === 0
+    ? []
+    : findAll$1(query, elements, options));
+/**
+ * @template Node The generic Node type for the DOM adapter being used.
+ * @template ElementNode The Node type for elements for the DOM adapter being used.
+ * @param elems Elements to query. If it is an element, its children will be queried.
+ * @param query can be either a CSS selector string or a compiled query function.
+ * @param [options] options for querying the document.
+ * @see compile for supported selector queries.
+ * @returns the first match, or null if there was no match.
+ */
+const selectOne = getSelectorFunction((query, elements, options) => query === falseFunc || !elements || elements.length === 0
+    ? null
+    : findOne$1(query, elements, options));
 /**
  * Tests whether or not an element is matched by query.
  * @template Node The generic Node type for the DOM adapter being used.
@@ -6536,2018 +6636,16 @@ function is(element, query, options) {
     return (typeof query === "function" ? query : compile(query, options))(element);
 }
 
-const {isArray} = Array;
-
-/* c8 ignore start */
-const isTag = ({nodeType}) => nodeType === ELEMENT_NODE;
-
-const existsOne = (test, elements) => elements.some(
-  element => isTag(element) && (
-    test(element) ||
-    existsOne(test, getChildren(element))
-  )
-);
-
-const getAttributeValue = (element, name) => name === 'class' ?
-  (element.getAttributeNode('class')?.value ?? null) : element.getAttribute(name);
-
-const getChildren = ({childNodes}) => childNodes;
-
-const getName = (element) => {
-  const {localName} = element;
-  return ignoreCase(element) ? localName.toLowerCase() : localName;
-};
-
-const getParent = ({parentNode}) => parentNode;
-
-const getSiblings = element => {
-  const {parentNode} = element;
-  return parentNode ? getChildren(parentNode) : element;
-};
-
-const getText = node => {
-  if (isArray(node))
-    return node.map(getText).join('');
-  if (isTag(node))
-    return getText(getChildren(node));
-  if (node.nodeType === TEXT_NODE)
-    return node.data;
-  return '';
-};
-
-const hasAttrib = (element, name) => element.hasAttribute(name);
-
-const removeSubsets = nodes => {
-  let {length} = nodes;
-  while (length--) {
-    const node = nodes[length];
-    if (length && -1 < nodes.lastIndexOf(node, length - 1)) {
-      nodes.splice(length, 1);
-      continue;
-    }
-    for (let {parentNode} = node; parentNode; parentNode = parentNode.parentNode) {
-      if (nodes.includes(parentNode)) {
-        nodes.splice(length, 1);
-        break;
-      }
-    }
-  }
-  return nodes;
-};
-
-const findAll = (test, nodes) => {
-  const matches = [];
-  for (const node of nodes) {
-    if (isTag(node)) {
-      if (test(node))
-        matches.push(node);
-      matches.push(...findAll(test, getChildren(node)));
-    }
-  }
-  return matches;
-};
-
-const findOne = (test, nodes) => {
-  for (let node of nodes)
-    if (test(node) || (node = findOne(test, getChildren(node))))
-      return node;
-  return null;
-};
-/* c8 ignore stop */
-
-const adapter = {
-  isTag,
-  existsOne,
-  getAttributeValue,
-  getChildren,
-  getName,
-  getParent,
-  getSiblings,
-  getText,
-  hasAttrib,
-  removeSubsets,
-  findAll,
-  findOne
-};
-
-const prepareMatch = (element, selectors) => compile(
-  selectors,
-  {
-    context: selectors.includes(':scope') ? element : void 0,
-    xmlMode: !ignoreCase(element),
-    adapter
-  }
-);
-
-const matches = (element, selectors) => is(
-  element,
-  selectors,
-  {
-    strict: true,
-    context: selectors.includes(':scope') ? element : void 0,
-    xmlMode: !ignoreCase(element),
-    adapter
-  }
-);
-
-/**
- * @implements globalThis.Text
- */
-let Text$1 = class Text extends CharacterData$1 {
-  constructor(ownerDocument, data = '') {
-    super(ownerDocument, '#text', TEXT_NODE, data);
-  }
-
-  get wholeText() {
-    const text = [];
-    let {previousSibling, nextSibling} = this;
-    while (previousSibling) {
-      if (previousSibling.nodeType === TEXT_NODE)
-        text.unshift(previousSibling[VALUE]);
-      else
-        break;
-      previousSibling = previousSibling.previousSibling;
-    }
-    text.push(this[VALUE]);
-    while (nextSibling) {
-      if (nextSibling.nodeType === TEXT_NODE)
-        text.push(nextSibling[VALUE]);
-      else
-        break;
-      nextSibling = nextSibling.nextSibling;
-    }
-    return text.join('');
-  }
-
-  cloneNode() {
-    const {ownerDocument, [VALUE]: data} = this;
-    return new Text(ownerDocument, data);
-  }
-
-  toString() { return escape(this[VALUE]); }
-};
-
-// https://dom.spec.whatwg.org/#interface-parentnode
-// Document, DocumentFragment, Element
-
-
-const isNode = node => node instanceof Node$1;
-
-const insert = (parentNode, child, nodes) => {
-  const {ownerDocument} = parentNode;
-  for (const node of nodes)
-    parentNode.insertBefore(
-      isNode(node) ? node : new Text$1(ownerDocument, node),
-      child
-    );
-};
-
-/** @typedef { import('../interface/element.js').Element & {
-    [typeof NEXT]: NodeStruct,
-    [typeof PREV]: NodeStruct,
-    [typeof START]: NodeStruct,
-    nodeType: typeof ATTRIBUTE_NODE | typeof DOCUMENT_FRAGMENT_NODE | typeof ELEMENT_NODE | typeof TEXT_NODE | typeof NODE_END | typeof COMMENT_NODE | typeof CDATA_SECTION_NODE,
-    ownerDocument: Document,
-    parentNode: ParentNode,
-}} NodeStruct */
-
-class ParentNode extends Node$1 {
-  constructor(ownerDocument, localName, nodeType) {
-    super(ownerDocument, localName, nodeType);
-    this[PRIVATE] = null;
-    /** @type {NodeStruct} */
-    this[NEXT] = this[END] = {
-      [NEXT]: null,
-      [PREV]: this,
-      [START]: this,
-      nodeType: NODE_END,
-      ownerDocument: this.ownerDocument,
-      parentNode: null
-    };
-  }
-
-  get childNodes() {
-    const childNodes = new NodeList;
-    let {firstChild} = this;
-    while (firstChild) {
-      childNodes.push(firstChild);
-      firstChild = nextSibling(firstChild);
-    }
-    return childNodes;
-  }
-
-  get children() {
-    const children = new NodeList;
-    let {firstElementChild} = this;
-    while (firstElementChild) {
-      children.push(firstElementChild);
-      firstElementChild = nextElementSibling$1(firstElementChild);
-    }
-    return children;
-  }
-
-  /**
-   * @returns {NodeStruct | null}
-   */
-  get firstChild() {
-    let {[NEXT]: next, [END]: end} = this;
-    while (next.nodeType === ATTRIBUTE_NODE)
-      next = next[NEXT];
-    return next === end ? null : next;
-  }
-
-  /**
-   * @returns {NodeStruct | null}
-   */
-  get firstElementChild() {
-    let {firstChild} = this;
-    while (firstChild) {
-      if (firstChild.nodeType === ELEMENT_NODE)
-        return firstChild;
-      firstChild = nextSibling(firstChild);
-    }
-    return null;
-  }
-
-  get lastChild() {
-    const prev = this[END][PREV];
-    switch (prev.nodeType) {
-      case NODE_END:
-        return prev[START];
-      case ATTRIBUTE_NODE:
-        return null;
-    }
-    return prev === this ? null : prev;
-  }
-
-  get lastElementChild() {
-    let {lastChild} = this;
-    while (lastChild) {
-      if (lastChild.nodeType === ELEMENT_NODE)
-        return lastChild;
-      lastChild = previousSibling(lastChild);
-    }
-    return null;
-  }
-
-  get childElementCount() {
-    return this.children.length;
-  }
-
-  prepend(...nodes) {
-    insert(this, this.firstChild, nodes);
-  }
-
-  append(...nodes) {
-    insert(this, this[END], nodes);
-  }
-
-  replaceChildren(...nodes) {
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end && next.nodeType === ATTRIBUTE_NODE)
-      next = next[NEXT];
-    while (next !== end) {
-      const after = getEnd(next)[NEXT];
-      next.remove();
-      next = after;
-    }
-    if (nodes.length)
-      insert(this, end, nodes);
-  }
-
-  getElementsByClassName(className) {
-    const elements = new NodeList;
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      if (
-        next.nodeType === ELEMENT_NODE &&
-        next.hasAttribute('class') &&
-        next.classList.has(className)
-      )
-        elements.push(next);
-      next = next[NEXT];
-    }
-    return elements;
-  }
-
-  getElementsByTagName(tagName) {
-    const elements = new NodeList;
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      if (next.nodeType === ELEMENT_NODE && (
-        next.localName === tagName ||
-        localCase(next) === tagName
-      ))
-        elements.push(next);
-      next = next[NEXT];
-    }
-    return elements;
-  }
-
-  querySelector(selectors) {
-    const matches = prepareMatch(this, selectors);
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      if (next.nodeType === ELEMENT_NODE && matches(next))
-        return next;
-      next = next.nodeType === ELEMENT_NODE && next.localName === 'template' ? next[END] : next[NEXT];
-    }
-    return null;
-  }
-
-  querySelectorAll(selectors) {
-    const matches = prepareMatch(this, selectors);
-    const elements = new NodeList;
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      if (next.nodeType === ELEMENT_NODE && matches(next))
-        elements.push(next);
-      next = next.nodeType === ELEMENT_NODE && next.localName === 'template' ? next[END] : next[NEXT];
-    }
-    return elements;
-  }
-
-  appendChild(node) {
-    return this.insertBefore(node, this[END]);
-  }
-
-  contains(node) {
-    let parentNode = node;
-    while (parentNode && parentNode !== this)
-      parentNode = parentNode.parentNode;
-    return parentNode === this;
-  }
-
-  insertBefore(node, before = null) {
-    if (node === before)
-      return node;
-    if (node === this)
-      throw new Error('unable to append a node to itself');
-    const next = before || this[END];
-    switch (node.nodeType) {
-      case ELEMENT_NODE:
-        node.remove();
-        node.parentNode = this;
-        knownBoundaries(next[PREV], node, next);
-        moCallback(node, null);
-        connectedCallback(node);
-        break;
-      case DOCUMENT_FRAGMENT_NODE: {
-        let {[PRIVATE]: parentNode, firstChild, lastChild} = node;
-        if (firstChild) {
-          knownSegment(next[PREV], firstChild, lastChild, next);
-          knownAdjacent(node, node[END]);
-          if (parentNode)
-            parentNode.replaceChildren();
-          do {
-            firstChild.parentNode = this;
-            moCallback(firstChild, null);
-            if (firstChild.nodeType === ELEMENT_NODE)
-              connectedCallback(firstChild);
-          } while (
-            firstChild !== lastChild &&
-            (firstChild = nextSibling(firstChild))
-          );
-        }
-        break;
-      }
-      case TEXT_NODE:
-      case COMMENT_NODE:
-      case CDATA_SECTION_NODE:
-        node.remove();
-      /* eslint no-fallthrough:0 */
-      // this covers DOCUMENT_TYPE_NODE too
-      default:
-        node.parentNode = this;
-        knownSiblings(next[PREV], node, next);
-        moCallback(node, null);
-        break;
-    }
-    return node;
-  }
-
-  normalize() {
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      const {[NEXT]: $next, [PREV]: $prev, nodeType} = next;
-      if (nodeType === TEXT_NODE) {
-        if (!next[VALUE])
-          next.remove();
-        else if ($prev && $prev.nodeType === TEXT_NODE) {
-          $prev.textContent += next.textContent;
-          next.remove();
-        }
-      }
-      next = $next;
-    }
-  }
-
-  removeChild(node) {
-    if (node.parentNode !== this)
-      throw new Error('node is not a child');
-    node.remove();
-    return node;
-  }
-
-  replaceChild(node, replaced) {
-    const next = getEnd(replaced)[NEXT];
-    replaced.remove();
-    this.insertBefore(node, next);
-    return replaced;
-  }
-}
-
-// https://dom.spec.whatwg.org/#interface-nonelementparentnode
-// Document, DocumentFragment
-
-
-class NonElementParentNode extends ParentNode {
-  getElementById(id) {
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      if (next.nodeType === ELEMENT_NODE && next.id === id)
-        return next;
-      next = next[NEXT];
-    }
-    return null;
-  }
-
-  cloneNode(deep) {
-    const {ownerDocument, constructor} = this;
-    const nonEPN = new constructor(ownerDocument);
-    if (deep) {
-      const {[END]: end} = nonEPN;
-      for (const node of this.childNodes)
-        nonEPN.insertBefore(node.cloneNode(deep), end);
-    }
-    return nonEPN; 
-  }
-
-  toString() {
-    const {childNodes, localName} = this;
-    return `<${localName}>${childNodes.join('')}</${localName}>`;
-  }
-
-  toJSON() {
-    const json = [];
-    nonElementAsJSON(this, json);
-    return json;
-  }
-}
-
-/**
- * @implements globalThis.DocumentFragment
- */
-let DocumentFragment$1 = class DocumentFragment extends NonElementParentNode {
-  constructor(ownerDocument) {
-    super(ownerDocument, '#document-fragment', DOCUMENT_FRAGMENT_NODE);
-  }
-};
-
-/**
- * @implements globalThis.DocumentType
- */
-let DocumentType$1 = class DocumentType extends Node$1 {
-  constructor(ownerDocument, name, publicId = '', systemId = '') {
-    super(ownerDocument, '#document-type', DOCUMENT_TYPE_NODE);
-    this.name = name;
-    this.publicId = publicId;
-    this.systemId = systemId;
-  }
-
-  cloneNode() {
-    const {ownerDocument, name, publicId, systemId} = this;
-    return new DocumentType(ownerDocument, name, publicId, systemId);
-  }
-
-  toString() {
-    const {name, publicId, systemId} = this;
-    const hasPublic = 0 < publicId.length;
-    const str = [name];
-    if (hasPublic)
-      str.push('PUBLIC', `"${publicId}"`);
-    if (systemId.length) {
-      if (!hasPublic)
-        str.push('SYSTEM');
-      str.push(`"${systemId}"`);
-    }
-    return `<!DOCTYPE ${str.join(' ')}>`;
-  }
-
-  toJSON() {
-    const json = [];
-    documentTypeAsJSON(this, json);
-    return json;
-  }
-};
-
-/**
- * @param {Node} node
- * @returns {String}
- */
-const getInnerHtml = node => node.childNodes.join('');
-
-/**
- * @param {Node} node
- * @param {String} html
- */
-const setInnerHtml = (node, html) => {
-  const {ownerDocument} = node;
-  const {constructor} = ownerDocument;
-  const document = new constructor;
-  document[CUSTOM_ELEMENTS] = ownerDocument[CUSTOM_ELEMENTS];
-  const {childNodes} = parseFromString(document, ignoreCase(node), html);
-
-  node.replaceChildren(...childNodes.map(setOwnerDocument, ownerDocument));
-};
-
-function setOwnerDocument(node) {
-  node.ownerDocument = this;
-  switch (node.nodeType) {
-    case ELEMENT_NODE:
-    case DOCUMENT_FRAGMENT_NODE:
-      node.childNodes.forEach(setOwnerDocument, this);
-      break;
-  }
-  return node;
-}
-
-var uhyphen = camel => camel.replace(/(([A-Z0-9])([A-Z0-9][a-z]))|(([a-z0-9]+)([A-Z]))/g, '$2$5-$3$6')
-                             .toLowerCase();
-
-const refs$1 = new WeakMap;
-
-const key = name => `data-${uhyphen(name)}`;
-const prop = name => name.slice(5).replace(/-([a-z])/g, (_, $1) => $1.toUpperCase());
-
-const handler$2 = {
-  get(dataset, name) {
-    if (name in dataset)
-      return refs$1.get(dataset).getAttribute(key(name));
-  },
-
-  set(dataset, name, value) {
-    dataset[name] = value;
-    refs$1.get(dataset).setAttribute(key(name), value);
-    return true;
-  },
-
-  deleteProperty(dataset, name) {
-    if (name in dataset)
-      refs$1.get(dataset).removeAttribute(key(name));
-    return delete dataset[name];
-  }
-};
-
-/**
- * @implements globalThis.DOMStringMap
- */
-class DOMStringMap {
-  /**
-   * @param {Element} ref
-   */
-  constructor(ref) {
-    for (const {name, value} of ref.attributes) {
-      if (/^data-/.test(name))
-        this[prop(name)] = value;
-    }
-    refs$1.set(this, ref);
-    return new Proxy(this, handler$2);
-  }
-}
-
-setPrototypeOf(DOMStringMap.prototype, null);
-
-const {add} = Set.prototype;
-const addTokens = (self, tokens) => {
-  for (const token of tokens) {
-    if (token)
-      add.call(self, token);
-  }
-};
-
-const update = ({[OWNER_ELEMENT]: ownerElement, value}) => {
-  const attribute = ownerElement.getAttributeNode('class');
-  if (attribute)
-    attribute.value = value;
-  else
-    setAttribute(
-      ownerElement,
-      new Attr$1(ownerElement.ownerDocument, 'class', value)
-    );
-};
-
-/**
- * @implements globalThis.DOMTokenList
- */
-class DOMTokenList extends Set {
-
-  constructor(ownerElement) {
-    super();
-    this[OWNER_ELEMENT] = ownerElement;
-    const attribute = ownerElement.getAttributeNode('class');
-    if (attribute)
-      addTokens(this, attribute.value.split(/\s+/));
-  }
-
-  get length() { return this.size; }
-
-  get value() { return [...this].join(' '); }
-
-  /**
-   * @param  {...string} tokens
-   */
-  add(...tokens) {
-    addTokens(this, tokens);
-    update(this);
-  }
-
-  /**
-   * @param {string} token
-   */
-  contains(token) { return this.has(token); }
-
-  /**
-   * @param  {...string} tokens
-   */
-  remove(...tokens) {
-    for (const token of tokens)
-      this.delete(token);
-    update(this);
-  }
-
-  /**
-   * @param {string} token
-   * @param {boolean?} force
-   */
-  toggle(token, force) {
-    if (this.has(token)) {
-      if (force)
-        return true;
-      this.delete(token);
-      update(this);
-    }
-    else if (force || arguments.length === 1) {
-      super.add(token);
-      update(this);
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * @param {string} token
-   * @param {string} newToken
-   */
-  replace(token, newToken) {
-    if (this.has(token)) {
-      this.delete(token);
-      super.add(newToken);
-      update(this);
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * @param {string} token
-   */
-  supports() { return true; }
-}
-
-const refs = new WeakMap;
-
-const getKeys = style => [...style.keys()].filter(key => key !== PRIVATE);
-
-const updateKeys = style => {
-  const attr = refs.get(style).getAttributeNode('style');
-  if (!attr || attr[CHANGED] || style.get(PRIVATE) !== attr) {
-    style.clear();
-    if (attr) {
-      style.set(PRIVATE, attr);
-      for (const rule of attr[VALUE].split(/\s*;\s*/)) {
-        let [key, ...rest] = rule.split(':');
-        if (rest.length > 0) {
-          key = key.trim();
-          const value = rest.join(':').trim();
-          if (key && value)
-            style.set(key, value);
-        }
-      }
-    }
-  }
-  return attr;
-};
-
-const handler$1 = {
-  get(style, name) {
-    if (name in prototype)
-      return style[name];
-    updateKeys(style);
-    if (name === 'length')
-      return getKeys(style).length;
-    if (/^\d+$/.test(name))
-      return getKeys(style)[name];
-    return style.get(uhyphen(name)) ?? '';
-  },
-
-  set(style, name, value) {
-    if (name === 'cssText')
-      style[name] = value;
-    else {
-      let attr = updateKeys(style);
-      if (value == null)
-        style.delete(uhyphen(name));
-      else
-        style.set(uhyphen(name), value);
-      if (!attr) {
-        const element = refs.get(style);
-        attr = element.ownerDocument.createAttribute('style');
-        element.setAttributeNode(attr);
-        style.set(PRIVATE, attr);
-      }
-      attr[CHANGED] = false;
-      attr[VALUE] = style.toString();
-    }
-    return true;
-  }
-};
-
-/**
- * @implements globalThis.CSSStyleDeclaration
- */
-let CSSStyleDeclaration$1 = class CSSStyleDeclaration extends Map {
-  constructor(element) {
-    super();
-    refs.set(this, element);
-    /* c8 ignore start */
-    return new Proxy(this, handler$1);
-    /* c8 ignore stop */
-  }
-
-  get cssText() {
-    return this.toString();
-  }
-
-  set cssText(value) {
-    refs.get(this).setAttribute('style', value);
-  }
-
-  getPropertyValue(name) {
-    const self = this[PRIVATE];
-    return handler$1.get(self, name);
-  }
-
-  setProperty(name, value) {
-    const self = this[PRIVATE];
-    handler$1.set(self, name, value);
-  }
-
-  removeProperty(name) {
-    const self = this[PRIVATE];
-    handler$1.set(self, name, null);
-  }
-
-  [Symbol.iterator]() {
-    const self = this[PRIVATE];
-    updateKeys(self);
-    const keys = getKeys(self);
-    const {length} = keys;
-    let i = 0;
-    return {
-      next() {
-        const done = i === length;
-        return {done, value: done ? null : keys[i++]};
-      }
-    };
-  }
-
-  get[PRIVATE]() { return this; }
-
-  toString() {
-    const self = this[PRIVATE];
-    updateKeys(self);
-    const cssText = [];
-    self.forEach(push, cssText);
-    return cssText.join(';');
-  }
-};
-
-const {prototype} = CSSStyleDeclaration$1;
-
-function push(value, key) {
-  if (key !== PRIVATE)
-    this.push(`${key}:${value}`);
-}
-
-// https://dom.spec.whatwg.org/#interface-event
-
-/* c8 ignore start */
-
-// Node 15 has Event but 14 and 12 don't
-const BUBBLING_PHASE = 3;
-const AT_TARGET = 2;
-const CAPTURING_PHASE = 1;
-const NONE = 0;
-
-function getCurrentTarget(ev) {
-  return ev.currentTarget;
-}
-
-/**
- * @implements globalThis.Event
- */
-class GlobalEvent {
-    static get BUBBLING_PHASE() { return BUBBLING_PHASE; }
-    static get AT_TARGET() { return AT_TARGET; }
-    static get CAPTURING_PHASE() { return CAPTURING_PHASE; }
-    static get NONE() { return NONE; }
-
-    constructor(type, eventInitDict = {}) {
-      this.type = type;
-      this.bubbles = !!eventInitDict.bubbles;
-      this.cancelBubble = false;
-      this._stopImmediatePropagationFlag = false;
-      this.cancelable = !!eventInitDict.cancelable;
-      this.eventPhase = this.NONE;
-      this.timeStamp = Date.now();
-      this.defaultPrevented = false;
-      this.originalTarget = null;
-      this.returnValue = null;
-      this.srcElement = null;
-      this.target = null;
-      this._path = [];
-    }
-
-    get BUBBLING_PHASE() { return BUBBLING_PHASE; }
-    get AT_TARGET() { return AT_TARGET; }
-    get CAPTURING_PHASE() { return CAPTURING_PHASE; }
-    get NONE() { return NONE; }
-
-    preventDefault() { this.defaultPrevented = true; }
-
-    // simplified implementation, should be https://dom.spec.whatwg.org/#dom-event-composedpath
-    composedPath() {
-      return this._path.map(getCurrentTarget);
-    }
-
-    stopPropagation() {
-      this.cancelBubble = true;
-    }
-    
-    stopImmediatePropagation() {
-      this.stopPropagation();
-      this._stopImmediatePropagationFlag = true;
-    }
-  }
-
-/* c8 ignore stop */
-
-/**
- * @implements globalThis.NamedNodeMap
- */
-class NamedNodeMap extends Array {
-  constructor(ownerElement) {
-    super();
-    this.ownerElement = ownerElement;
-  }
-
-  getNamedItem(name) {
-    return this.ownerElement.getAttributeNode(name);
-  }
-
-  setNamedItem(attr) {
-    this.ownerElement.setAttributeNode(attr);
-    this.unshift(attr);
-  }
-
-  removeNamedItem(name) {
-    const item = this.getNamedItem(name);
-    this.ownerElement.removeAttribute(name);
-    this.splice(this.indexOf(item), 1);
-  }
-
-  item(index) {
-    return index < this.length ? this[index] : null;
-  }
-
-  /* c8 ignore start */
-  getNamedItemNS(_, name) {
-    return this.getNamedItem(name);
-  }
-
-  setNamedItemNS(_, attr) {
-    return this.setNamedItem(attr);
-  }
-
-  removeNamedItemNS(_, name) {
-    return this.removeNamedItem(name);
-  }
-  /* c8 ignore stop */
-}
-
-/**
- * @implements globalThis.ShadowRoot
- */
-let ShadowRoot$1 = class ShadowRoot extends NonElementParentNode {
-  constructor(host) {
-    super(host.ownerDocument, '#shadow-root', DOCUMENT_FRAGMENT_NODE);
-    this.host = host;
-  }
-
-  get innerHTML() {
-    return getInnerHtml(this);
-  }
-  set innerHTML(html) {
-    setInnerHtml(this, html);
-  }
-};
-
-// https://dom.spec.whatwg.org/#interface-element
-
-
-// <utils>
-const attributesHandler = {
-  get(target, key) {
-    return key in target ? target[key] : target.find(({name}) => name === key);
-  }
-};
-
-const create = (ownerDocument, element, localName)  => {
-  if ('ownerSVGElement' in element) {
-    const svg = ownerDocument.createElementNS(SVG_NAMESPACE, localName);
-    svg.ownerSVGElement = element.ownerSVGElement;
-    return svg;
-  }
-  return ownerDocument.createElement(localName);
-};
-
-const isVoid = ({localName, ownerDocument}) => {
-  return ownerDocument[MIME].voidElements.test(localName);
-};
-
-// </utils>
-
-/**
- * @implements globalThis.Element
- */
-let Element$1 = class Element extends ParentNode {
-  constructor(ownerDocument, localName) {
-    super(ownerDocument, localName, ELEMENT_NODE);
-    this[CLASS_LIST] = null;
-    this[DATASET] = null;
-    this[STYLE] = null;
-  }
-
-  // <Mixins>
-  get isConnected() { return isConnected(this); }
-  get parentElement() { return parentElement(this); }
-  get previousSibling() { return previousSibling(this); }
-  get nextSibling() { return nextSibling(this); }
-  get namespaceURI() {
-    return 'http://www.w3.org/1999/xhtml';
-  }
-
-  get previousElementSibling() { return previousElementSibling(this); }
-  get nextElementSibling() { return nextElementSibling$1(this); }
-
-  before(...nodes) { before(this, nodes); }
-  after(...nodes) { after(this, nodes); }
-  replaceWith(...nodes) { replaceWith(this, nodes); }
-  remove() { remove(this[PREV], this, this[END][NEXT]); }
-  // </Mixins>
-
-  // <specialGetters>
-  get id() { return stringAttribute.get(this, 'id'); }
-  set id(value) { stringAttribute.set(this, 'id', value); }
-
-  get className() { return this.classList.value; }
-  set className(value) {
-    const {classList} = this;
-    classList.clear();
-    classList.add(...($String(value).split(/\s+/)));
-  }
-
-  get nodeName() { return localCase(this); }
-  get tagName() { return localCase(this); }
-
-  get classList() {
-    return this[CLASS_LIST] || (
-      this[CLASS_LIST] = new DOMTokenList(this)
-    );
-  }
-
-  get dataset() {
-    return this[DATASET] || (
-      this[DATASET] = new DOMStringMap(this)
-    );
-  }
-
-  getBoundingClientRect() {
-    return {
-      x: 0,
-      y: 0,
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0
-    };
-  }
-
-  get nonce() { return stringAttribute.get(this, 'nonce'); }
-  set nonce(value) { stringAttribute.set(this, 'nonce', value); }
-
-  get style() {
-    return this[STYLE] || (
-      this[STYLE] = new CSSStyleDeclaration$1(this)
-    );
-  }
-
-  get tabIndex() { return numericAttribute.get(this, 'tabindex') || -1; }
-  set tabIndex(value) { numericAttribute.set(this, 'tabindex', value); }
-
-  get slot() { return stringAttribute.get(this, 'slot'); }
-  set slot(value) { stringAttribute.set(this, 'slot', value); }
-  // </specialGetters>
-
-
-  // <contentRelated>
-  get innerText() {
-    const text = [];
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      if (next.nodeType === TEXT_NODE) {
-        text.push(next.textContent.replace(/\s+/g, ' '));
-      } else if(
-        text.length && next[NEXT] != end &&
-        BLOCK_ELEMENTS.has(next.tagName)
-      ) {
-        text.push('\n');
-      }
-      next = next[NEXT];
-    }
-    return text.join('');
-  }
-
-  /**
-   * @returns {String}
-   */
-  get textContent() {
-    const text = [];
-    let {[NEXT]: next, [END]: end} = this;
-    while (next !== end) {
-      const nodeType = next.nodeType;
-      if (nodeType === TEXT_NODE || nodeType === CDATA_SECTION_NODE)
-        text.push(next.textContent);
-      next = next[NEXT];
-    }
-    return text.join('');
-  }
-
-  set textContent(text) {
-    this.replaceChildren();
-    if (text != null && text !== '')
-      this.appendChild(new Text$1(this.ownerDocument, text));
-  }
-
-  get innerHTML() {
-    return getInnerHtml(this);
-  }
-  set innerHTML(html) {
-    setInnerHtml(this, html);
-  }
-
-  get outerHTML() { return this.toString(); }
-  set outerHTML(html) {
-    const template = this.ownerDocument.createElement('');
-    template.innerHTML = html;
-    this.replaceWith(...template.childNodes);
-  }
-  // </contentRelated>
-
-  // <attributes>
-  get attributes() {
-    const attributes = new NamedNodeMap(this);
-    let next = this[NEXT];
-    while (next.nodeType === ATTRIBUTE_NODE) {
-      attributes.push(next);
-      next = next[NEXT];
-    }
-    return new Proxy(attributes, attributesHandler);
-  }
-
-  focus() { this.dispatchEvent(new GlobalEvent('focus')); }
-
-  getAttribute(name) {
-    if (name === 'class')
-      return this.className;
-    const attribute = this.getAttributeNode(name);
-    return attribute && (ignoreCase(this) ? attribute.value : escape(attribute.value));
-  }
-
-  getAttributeNode(name) {
-    let next = this[NEXT];
-    while (next.nodeType === ATTRIBUTE_NODE) {
-      if (next.name === name)
-        return next;
-      next = next[NEXT];
-    }
-    return null;
-  }
-
-  getAttributeNames() {
-    const attributes = new NodeList;
-    let next = this[NEXT];
-    while (next.nodeType === ATTRIBUTE_NODE) {
-      attributes.push(next.name);
-      next = next[NEXT];
-    }
-    return attributes;
-  }
-
-  hasAttribute(name) { return !!this.getAttributeNode(name); }
-  hasAttributes() { return this[NEXT].nodeType === ATTRIBUTE_NODE; }
-
-  removeAttribute(name) {
-    if (name === 'class' && this[CLASS_LIST])
-        this[CLASS_LIST].clear();
-    let next = this[NEXT];
-    while (next.nodeType === ATTRIBUTE_NODE) {
-      if (next.name === name) {
-        removeAttribute(this, next);
-        return;
-      }
-      next = next[NEXT];
-    }
-  }
-
-  removeAttributeNode(attribute) {
-    let next = this[NEXT];
-    while (next.nodeType === ATTRIBUTE_NODE) {
-      if (next === attribute) {
-        removeAttribute(this, next);
-        return;
-      }
-      next = next[NEXT];
-    }
-  }
-
-  setAttribute(name, value) {
-    if (name === 'class')
-      this.className = value;
-    else {
-      const attribute = this.getAttributeNode(name);
-      if (attribute)
-        attribute.value = value;
-      else
-        setAttribute(this, new Attr$1(this.ownerDocument, name, value));
-    }
-  }
-
-  setAttributeNode(attribute) {
-    const {name} = attribute;
-    const previously = this.getAttributeNode(name);
-    if (previously !== attribute) {
-      if (previously)
-        this.removeAttributeNode(previously);
-      const {ownerElement} = attribute;
-      if (ownerElement)
-        ownerElement.removeAttributeNode(attribute);
-      setAttribute(this, attribute);
-    }
-    return previously;
-  }
-
-  toggleAttribute(name, force) {
-    if (this.hasAttribute(name)) {
-      if (!force) {
-        this.removeAttribute(name);
-        return false;
-      }
-      return true;
-    }
-    else if (force || arguments.length === 1) {
-      this.setAttribute(name, '');
-      return true;
-    }
-    return false;
-  }
-  // </attributes>
-
-  // <ShadowDOM>
-  get shadowRoot() {
-    if (shadowRoots.has(this)) {
-      const {mode, shadowRoot} = shadowRoots.get(this);
-      if (mode === 'open')
-        return shadowRoot;
-    }
-    return null;
-  }
-
-  attachShadow(init) {
-    if (shadowRoots.has(this))
-      throw new Error('operation not supported');
-    // TODO: shadowRoot should be likely a specialized class that extends DocumentFragment
-    //       but until DSD is out, I am not sure I should spend time on this.
-    const shadowRoot = new ShadowRoot$1(this);
-    shadowRoots.set(this, {
-      mode: init.mode,
-      shadowRoot
-    });
-    return shadowRoot;
-  }
-  // </ShadowDOM>
-
-  // <selectors>
-  matches(selectors) { return matches(this, selectors); }
-  closest(selectors) {
-    let parentElement = this;
-    const matches = prepareMatch(parentElement, selectors);
-    while (parentElement && !matches(parentElement))
-      parentElement = parentElement.parentElement;
-    return parentElement;
-  }
-  // </selectors>
-
-  // <insertAdjacent>
-  insertAdjacentElement(position, element) {
-    const {parentElement} = this;
-    switch (position) {
-      case 'beforebegin':
-        if (parentElement) {
-          parentElement.insertBefore(element, this);
-          break;
-        }
-        return null;
-      case 'afterbegin':
-        this.insertBefore(element, this.firstChild);
-        break;
-      case 'beforeend':
-        this.insertBefore(element, null);
-        break;
-      case 'afterend':
-        if (parentElement) {
-          parentElement.insertBefore(element, this.nextSibling);
-          break;
-        }
-        return null;
-    }
-    return element;
-  }
-
-  insertAdjacentHTML(position, html) {
-    this.insertAdjacentElement(position, htmlToFragment(this.ownerDocument, html));
-  }
-
-  insertAdjacentText(position, text) {
-    const node = this.ownerDocument.createTextNode(text);
-    this.insertAdjacentElement(position, node);
-  }
-  // </insertAdjacent>
-
-  cloneNode(deep = false) {
-    const {ownerDocument, localName} = this;
-    const addNext = next => {
-      next.parentNode = parentNode;
-      knownAdjacent($next, next);
-      $next = next;
-    };
-    const clone = create(ownerDocument, this, localName);
-    let parentNode = clone, $next = clone;
-    let {[NEXT]: next, [END]: prev} = this;
-    while (next !== prev && (deep || next.nodeType === ATTRIBUTE_NODE)) {
-      switch (next.nodeType) {
-        case NODE_END:
-          knownAdjacent($next, parentNode[END]);
-          $next = parentNode[END];
-          parentNode = parentNode.parentNode;
-          break;
-        case ELEMENT_NODE: {
-          const node = create(ownerDocument, next, next.localName);
-          addNext(node);
-          parentNode = node;
-          break;
-        }
-        case ATTRIBUTE_NODE: {
-          const attr = next.cloneNode(deep);
-          attr.ownerElement = parentNode;
-          addNext(attr);
-          break;
-        }
-        case TEXT_NODE:
-        case COMMENT_NODE:
-        case CDATA_SECTION_NODE:
-          addNext(next.cloneNode(deep));
-          break;
-      }
-      next = next[NEXT];
-    }
-    knownAdjacent($next, clone[END]);
-    return clone;
-  }
-
-  // <custom>
-  toString() {
-    const out = [];
-    const {[END]: end} = this;
-    let next = {[NEXT]: this};
-    let isOpened = false;
-    do {
-      next = next[NEXT];
-      switch (next.nodeType) {
-        case ATTRIBUTE_NODE: {
-          const attr = ' ' + next;
-          switch (attr) {
-            case ' id':
-            case ' class':
-            case ' style':
-              break;
-            default:
-              out.push(attr);
-          }
-          break;
-        }
-        case NODE_END: {
-          const start = next[START];
-          if (isOpened) {
-            if ('ownerSVGElement' in start)
-              out.push(' />');
-            else if (isVoid(start))
-              out.push(ignoreCase(start) ? '>' : ' />');
-            else
-              out.push(`></${start.localName}>`);
-            isOpened = false;
-          }
-          else
-            out.push(`</${start.localName}>`);
-          break;
-        }
-        case ELEMENT_NODE:
-          if (isOpened)
-            out.push('>');
-          if (next.toString !== this.toString) {
-            out.push(next.toString());
-            next = next[END];
-            isOpened = false;
-          }
-          else {
-            out.push(`<${next.localName}`);
-            isOpened = true;
-          }
-          break;
-        case TEXT_NODE:
-        case COMMENT_NODE:
-        case CDATA_SECTION_NODE:
-          out.push((isOpened ? '>' : '') + next);
-          isOpened = false;
-          break;
-      }
-    } while (next !== end);
-    return out.join('');
-  }
-
-  toJSON() {
-    const json = [];
-    elementAsJSON(this, json);
-    return json;
-  }
-  // </custom>
-
-
-  /* c8 ignore start */
-  getAttributeNS(_, name) { return this.getAttribute(name); }
-  getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); }
-  hasAttributeNS(_, name) { return this.hasAttribute(name); }
-  removeAttributeNS(_, name) { this.removeAttribute(name); }
-  setAttributeNS(_, name, value) { this.setAttribute(name, value); }
-  setAttributeNodeNS(attr) { return this.setAttributeNode(attr); }
-  /* c8 ignore stop */
-};
-
-const classNames = new WeakMap;
-
-const handler = {
-  get(target, name) {
-    return target[name];
-  },
-  set(target, name, value) {
-    target[name] = value;
-    return true;
-  }
-};
-
-/**
- * @implements globalThis.SVGElement
- */
-let SVGElement$1 = class SVGElement extends Element$1 {
-  constructor(ownerDocument, localName, ownerSVGElement = null) {
-    super(ownerDocument, localName);
-    this.ownerSVGElement = ownerSVGElement;
-  }
-
-  get className() {
-    if (!classNames.has(this))
-      classNames.set(this, new Proxy({baseVal: '', animVal: ''}, handler));
-    return classNames.get(this);
-  }
-
-  /* c8 ignore start */
-  set className(value) {
-    const {classList} = this;
-    classList.clear();
-    classList.add(...($String(value).split(/\s+/)));
-  }
-  /* c8 ignore stop */
-
-  get namespaceURI() {
-    return 'http://www.w3.org/2000/svg';
-  }
-
-  getAttribute(name) {
-    return name === 'class' ?
-      [...this.classList].join(' ') :
-      super.getAttribute(name);
-  }
-
-  setAttribute(name, value) {
-    if (name === 'class')
-      this.className = value;
-    else if (name === 'style') {
-      const {className} = this;
-      className.baseVal = className.animVal = value;
-    }
-    super.setAttribute(name, value);
-  }
-};
-
-/* c8 ignore start */
-const illegalConstructor = () => {
-  throw new TypeError('Illegal constructor');
-};
-
-function Attr() { illegalConstructor(); }
-setPrototypeOf(Attr, Attr$1);
-Attr.prototype = Attr$1.prototype;
-
-function CDATASection() { illegalConstructor(); }
-setPrototypeOf(CDATASection, CDATASection$1);
-CDATASection.prototype = CDATASection$1.prototype;
-
-function CharacterData() { illegalConstructor(); }
-setPrototypeOf(CharacterData, CharacterData$1);
-CharacterData.prototype = CharacterData$1.prototype;
-
-function Comment() { illegalConstructor(); }
-setPrototypeOf(Comment, Comment$2);
-Comment.prototype = Comment$2.prototype;
-
-function DocumentFragment() { illegalConstructor(); }
-setPrototypeOf(DocumentFragment, DocumentFragment$1);
-DocumentFragment.prototype = DocumentFragment$1.prototype;
-
-function DocumentType() { illegalConstructor(); }
-setPrototypeOf(DocumentType, DocumentType$1);
-DocumentType.prototype = DocumentType$1.prototype;
-
-function Element() { illegalConstructor(); }
-setPrototypeOf(Element, Element$1);
-Element.prototype = Element$1.prototype;
-
-function Node() { illegalConstructor(); }
-setPrototypeOf(Node, Node$1);
-Node.prototype = Node$1.prototype;
-
-function ShadowRoot() { illegalConstructor(); }
-setPrototypeOf(ShadowRoot, ShadowRoot$1);
-ShadowRoot.prototype = ShadowRoot$1.prototype;
-
-function Text() { illegalConstructor(); }
-setPrototypeOf(Text, Text$1);
-Text.prototype = Text$1.prototype;
-
-function SVGElement() { illegalConstructor(); }
-setPrototypeOf(SVGElement, SVGElement$1);
-SVGElement.prototype = SVGElement$1.prototype;
-/* c8 ignore stop */
-
-const Facades = {
-  Attr,
-  CDATASection,
-  CharacterData,
-  Comment,
-  DocumentFragment,
-  DocumentType,
-  Element,
-  Node,
-  ShadowRoot,
-  Text,
-  SVGElement
-};
-
-const Level0 = new WeakMap;
-const level0 = {
-  get(element, name) {
-    return Level0.has(element) && Level0.get(element)[name] || null;
-  },
-  set(element, name, value) {
-    if (!Level0.has(element))
-      Level0.set(element, {});
-    const handlers = Level0.get(element);
-    const type = name.slice(2);
-    if (handlers[name])
-      element.removeEventListener(type, handlers[name], false);
-    if ((handlers[name] = value))
-      element.addEventListener(type, value, false);
-  }
-};
-
-/**
- * @implements globalThis.HTMLElement
- */
-class HTMLElement extends Element$1 {
-
-  static get observedAttributes() { return []; }
-
-  constructor(ownerDocument = null, localName = '') {
-    super(ownerDocument, localName);
-
-    const ownerLess = !ownerDocument;
-    let options;
-
-    if (ownerLess) {
-      const {constructor: Class} = this;
-      if (!Classes.has(Class))
-        throw new Error('unable to initialize this Custom Element');
-      ({ownerDocument, localName, options} = Classes.get(Class));
-    }
-
-    if (ownerDocument[UPGRADE]) {
-      const {element, values} = ownerDocument[UPGRADE];
-      ownerDocument[UPGRADE] = null;
-      for (const [key, value] of values)
-        element[key] = value;
-      return element;
-    }
-
-    if (ownerLess) {
-      this.ownerDocument = this[END].ownerDocument = ownerDocument;
-      this.localName = localName;
-      customElements.set(this, {connected: false});
-      if (options.is)
-        this.setAttribute('is', options.is);
-    }
-  }
-
-  /* c8 ignore start */
-
-  /* TODO: what about these?
-  offsetHeight
-  offsetLeft
-  offsetParent
-  offsetTop
-  offsetWidth
-  */
-
-  blur() { this.dispatchEvent(new GlobalEvent('blur')); }
-  click() {
-    const clickEvent = new GlobalEvent('click', {bubbles: true, cancelable: true});
-    clickEvent.button = 0;
-
-    this.dispatchEvent(clickEvent);
-  }
-
-  // Boolean getters
-  get accessKeyLabel() {
-    const {accessKey} = this;
-    return accessKey && `Alt+Shift+${accessKey}`;
-  }
-  get isContentEditable() { return this.hasAttribute('contenteditable'); }
-
-  // Boolean Accessors
-  get contentEditable() { return booleanAttribute.get(this, 'contenteditable'); }
-  set contentEditable(value) { booleanAttribute.set(this, 'contenteditable', value); }
-  get draggable() { return booleanAttribute.get(this, 'draggable'); }
-  set draggable(value) { booleanAttribute.set(this, 'draggable', value); }
-  get hidden() { return booleanAttribute.get(this, 'hidden'); }
-  set hidden(value) { booleanAttribute.set(this, 'hidden', value); }
-  get spellcheck() { return booleanAttribute.get(this, 'spellcheck'); }
-  set spellcheck(value) { booleanAttribute.set(this, 'spellcheck', value); }
-
-  // String Accessors
-  get accessKey() { return stringAttribute.get(this, 'accesskey'); }
-  set accessKey(value) { stringAttribute.set(this, 'accesskey', value); }
-  get dir() { return stringAttribute.get(this, 'dir'); }
-  set dir(value) { stringAttribute.set(this, 'dir', value); }
-  get lang() { return stringAttribute.get(this, 'lang'); }
-  set lang(value) { stringAttribute.set(this, 'lang', value); }
-  get title() { return stringAttribute.get(this, 'title'); }
-  set title(value) { stringAttribute.set(this, 'title', value); }
-
-  // DOM Level 0
-  get onabort() { return level0.get(this, 'onabort'); }
-  set onabort(value) { level0.set(this, 'onabort', value); }
-
-  get onblur() { return level0.get(this, 'onblur'); }
-  set onblur(value) { level0.set(this, 'onblur', value); }
-
-  get oncancel() { return level0.get(this, 'oncancel'); }
-  set oncancel(value) { level0.set(this, 'oncancel', value); }
-
-  get oncanplay() { return level0.get(this, 'oncanplay'); }
-  set oncanplay(value) { level0.set(this, 'oncanplay', value); }
-
-  get oncanplaythrough() { return level0.get(this, 'oncanplaythrough'); }
-  set oncanplaythrough(value) { level0.set(this, 'oncanplaythrough', value); }
-
-  get onchange() { return level0.get(this, 'onchange'); }
-  set onchange(value) { level0.set(this, 'onchange', value); }
-
-  get onclick() { return level0.get(this, 'onclick'); }
-  set onclick(value) { level0.set(this, 'onclick', value); }
-
-  get onclose() { return level0.get(this, 'onclose'); }
-  set onclose(value) { level0.set(this, 'onclose', value); }
-
-  get oncontextmenu() { return level0.get(this, 'oncontextmenu'); }
-  set oncontextmenu(value) { level0.set(this, 'oncontextmenu', value); }
-
-  get oncuechange() { return level0.get(this, 'oncuechange'); }
-  set oncuechange(value) { level0.set(this, 'oncuechange', value); }
-
-  get ondblclick() { return level0.get(this, 'ondblclick'); }
-  set ondblclick(value) { level0.set(this, 'ondblclick', value); }
-
-  get ondrag() { return level0.get(this, 'ondrag'); }
-  set ondrag(value) { level0.set(this, 'ondrag', value); }
-
-  get ondragend() { return level0.get(this, 'ondragend'); }
-  set ondragend(value) { level0.set(this, 'ondragend', value); }
-
-  get ondragenter() { return level0.get(this, 'ondragenter'); }
-  set ondragenter(value) { level0.set(this, 'ondragenter', value); }
-
-  get ondragleave() { return level0.get(this, 'ondragleave'); }
-  set ondragleave(value) { level0.set(this, 'ondragleave', value); }
-
-  get ondragover() { return level0.get(this, 'ondragover'); }
-  set ondragover(value) { level0.set(this, 'ondragover', value); }
-
-  get ondragstart() { return level0.get(this, 'ondragstart'); }
-  set ondragstart(value) { level0.set(this, 'ondragstart', value); }
-
-  get ondrop() { return level0.get(this, 'ondrop'); }
-  set ondrop(value) { level0.set(this, 'ondrop', value); }
-
-  get ondurationchange() { return level0.get(this, 'ondurationchange'); }
-  set ondurationchange(value) { level0.set(this, 'ondurationchange', value); }
-
-  get onemptied() { return level0.get(this, 'onemptied'); }
-  set onemptied(value) { level0.set(this, 'onemptied', value); }
-
-  get onended() { return level0.get(this, 'onended'); }
-  set onended(value) { level0.set(this, 'onended', value); }
-
-  get onerror() { return level0.get(this, 'onerror'); }
-  set onerror(value) { level0.set(this, 'onerror', value); }
-
-  get onfocus() { return level0.get(this, 'onfocus'); }
-  set onfocus(value) { level0.set(this, 'onfocus', value); }
-
-  get oninput() { return level0.get(this, 'oninput'); }
-  set oninput(value) { level0.set(this, 'oninput', value); }
-
-  get oninvalid() { return level0.get(this, 'oninvalid'); }
-  set oninvalid(value) { level0.set(this, 'oninvalid', value); }
-
-  get onkeydown() { return level0.get(this, 'onkeydown'); }
-  set onkeydown(value) { level0.set(this, 'onkeydown', value); }
-
-  get onkeypress() { return level0.get(this, 'onkeypress'); }
-  set onkeypress(value) { level0.set(this, 'onkeypress', value); }
-
-  get onkeyup() { return level0.get(this, 'onkeyup'); }
-  set onkeyup(value) { level0.set(this, 'onkeyup', value); }
-
-  get onload() { return level0.get(this, 'onload'); }
-  set onload(value) { level0.set(this, 'onload', value); }
-
-  get onloadeddata() { return level0.get(this, 'onloadeddata'); }
-  set onloadeddata(value) { level0.set(this, 'onloadeddata', value); }
-
-  get onloadedmetadata() { return level0.get(this, 'onloadedmetadata'); }
-  set onloadedmetadata(value) { level0.set(this, 'onloadedmetadata', value); }
-
-  get onloadstart() { return level0.get(this, 'onloadstart'); }
-  set onloadstart(value) { level0.set(this, 'onloadstart', value); }
-
-  get onmousedown() { return level0.get(this, 'onmousedown'); }
-  set onmousedown(value) { level0.set(this, 'onmousedown', value); }
-
-  get onmouseenter() { return level0.get(this, 'onmouseenter'); }
-  set onmouseenter(value) { level0.set(this, 'onmouseenter', value); }
-
-  get onmouseleave() { return level0.get(this, 'onmouseleave'); }
-  set onmouseleave(value) { level0.set(this, 'onmouseleave', value); }
-
-  get onmousemove() { return level0.get(this, 'onmousemove'); }
-  set onmousemove(value) { level0.set(this, 'onmousemove', value); }
-
-  get onmouseout() { return level0.get(this, 'onmouseout'); }
-  set onmouseout(value) { level0.set(this, 'onmouseout', value); }
-
-  get onmouseover() { return level0.get(this, 'onmouseover'); }
-  set onmouseover(value) { level0.set(this, 'onmouseover', value); }
-
-  get onmouseup() { return level0.get(this, 'onmouseup'); }
-  set onmouseup(value) { level0.set(this, 'onmouseup', value); }
-
-  get onmousewheel() { return level0.get(this, 'onmousewheel'); }
-  set onmousewheel(value) { level0.set(this, 'onmousewheel', value); }
-
-  get onpause() { return level0.get(this, 'onpause'); }
-  set onpause(value) { level0.set(this, 'onpause', value); }
-
-  get onplay() { return level0.get(this, 'onplay'); }
-  set onplay(value) { level0.set(this, 'onplay', value); }
-
-  get onplaying() { return level0.get(this, 'onplaying'); }
-  set onplaying(value) { level0.set(this, 'onplaying', value); }
-
-  get onprogress() { return level0.get(this, 'onprogress'); }
-  set onprogress(value) { level0.set(this, 'onprogress', value); }
-
-  get onratechange() { return level0.get(this, 'onratechange'); }
-  set onratechange(value) { level0.set(this, 'onratechange', value); }
-
-  get onreset() { return level0.get(this, 'onreset'); }
-  set onreset(value) { level0.set(this, 'onreset', value); }
-
-  get onresize() { return level0.get(this, 'onresize'); }
-  set onresize(value) { level0.set(this, 'onresize', value); }
-
-  get onscroll() { return level0.get(this, 'onscroll'); }
-  set onscroll(value) { level0.set(this, 'onscroll', value); }
-
-  get onseeked() { return level0.get(this, 'onseeked'); }
-  set onseeked(value) { level0.set(this, 'onseeked', value); }
-
-  get onseeking() { return level0.get(this, 'onseeking'); }
-  set onseeking(value) { level0.set(this, 'onseeking', value); }
-
-  get onselect() { return level0.get(this, 'onselect'); }
-  set onselect(value) { level0.set(this, 'onselect', value); }
-
-  get onshow() { return level0.get(this, 'onshow'); }
-  set onshow(value) { level0.set(this, 'onshow', value); }
-
-  get onstalled() { return level0.get(this, 'onstalled'); }
-  set onstalled(value) { level0.set(this, 'onstalled', value); }
-
-  get onsubmit() { return level0.get(this, 'onsubmit'); }
-  set onsubmit(value) { level0.set(this, 'onsubmit', value); }
-
-  get onsuspend() { return level0.get(this, 'onsuspend'); }
-  set onsuspend(value) { level0.set(this, 'onsuspend', value); }
-
-  get ontimeupdate() { return level0.get(this, 'ontimeupdate'); }
-  set ontimeupdate(value) { level0.set(this, 'ontimeupdate', value); }
-
-  get ontoggle() { return level0.get(this, 'ontoggle'); }
-  set ontoggle(value) { level0.set(this, 'ontoggle', value); }
-
-  get onvolumechange() { return level0.get(this, 'onvolumechange'); }
-  set onvolumechange(value) { level0.set(this, 'onvolumechange', value); }
-
-  get onwaiting() { return level0.get(this, 'onwaiting'); }
-  set onwaiting(value) { level0.set(this, 'onwaiting', value); }
-
-  get onauxclick() { return level0.get(this, 'onauxclick'); }
-  set onauxclick(value) { level0.set(this, 'onauxclick', value); }
-
-  get ongotpointercapture() { return level0.get(this, 'ongotpointercapture'); }
-  set ongotpointercapture(value) { level0.set(this, 'ongotpointercapture', value); }
-
-  get onlostpointercapture() { return level0.get(this, 'onlostpointercapture'); }
-  set onlostpointercapture(value) { level0.set(this, 'onlostpointercapture', value); }
-
-  get onpointercancel() { return level0.get(this, 'onpointercancel'); }
-  set onpointercancel(value) { level0.set(this, 'onpointercancel', value); }
-
-  get onpointerdown() { return level0.get(this, 'onpointerdown'); }
-  set onpointerdown(value) { level0.set(this, 'onpointerdown', value); }
-
-  get onpointerenter() { return level0.get(this, 'onpointerenter'); }
-  set onpointerenter(value) { level0.set(this, 'onpointerenter', value); }
-
-  get onpointerleave() { return level0.get(this, 'onpointerleave'); }
-  set onpointerleave(value) { level0.set(this, 'onpointerleave', value); }
-
-  get onpointermove() { return level0.get(this, 'onpointermove'); }
-  set onpointermove(value) { level0.set(this, 'onpointermove', value); }
-
-  get onpointerout() { return level0.get(this, 'onpointerout'); }
-  set onpointerout(value) { level0.set(this, 'onpointerout', value); }
-
-  get onpointerover() { return level0.get(this, 'onpointerover'); }
-  set onpointerover(value) { level0.set(this, 'onpointerover', value); }
-
-  get onpointerup() { return level0.get(this, 'onpointerup'); }
-  set onpointerup(value) { level0.set(this, 'onpointerup', value); }
-  /* c8 ignore stop */
-
-}
-
-const tagName$h = 'template';
-
-/**
- * @implements globalThis.HTMLTemplateElement
- */
-class HTMLTemplateElement extends HTMLElement {
-  constructor(ownerDocument) {
-    super(ownerDocument, tagName$h);
-    const content = this.ownerDocument.createDocumentFragment();
-    (this[CONTENT] = content)[PRIVATE] = this;
-  }
-
-  get content() {
-    if (this.hasChildNodes() && !this[CONTENT].hasChildNodes()) {
-      for (const node of this.childNodes)
-        this[CONTENT].appendChild(node.cloneNode(true));
-    }
-    return this[CONTENT];
-  }
-}
-
-registerHTMLClass(tagName$h, HTMLTemplateElement);
-
-/**
- * @implements globalThis.HTMLHtmlElement
- */
-class HTMLHtmlElement extends HTMLElement {
-  constructor(ownerDocument, localName = 'html') {
-    super(ownerDocument, localName);
-  }
-}
-
-const {toString} = HTMLElement.prototype;
-
-class TextElement extends HTMLElement {
-
-  get innerHTML() { return this.textContent; }
-  set innerHTML(html) { this.textContent = html; }
-
-  toString() {
-    const outerHTML = toString.call(this.cloneNode());
-    return outerHTML.replace('><', () => `>${this.textContent}<`);
-  }
-}
-
-const tagName$g = 'script';
-
-/**
- * @implements globalThis.HTMLScriptElement
- */
-class HTMLScriptElement extends TextElement {
-  constructor(ownerDocument, localName = tagName$g) {
-    super(ownerDocument, localName);
-  }
-
-  get type() {
-    return stringAttribute.get(this, 'type');
-  }
-  set type(value) {
-    stringAttribute.set(this, 'type', value);
-  }
-
-  get src() {
-    return stringAttribute.get(this, 'src');
-  }
-  set src(value) {
-    stringAttribute.set(this, 'src', value);
-  }
-
-  get defer() {
-    return booleanAttribute.get(this, 'defer');
-  }
-
-  set defer(value) {
-    booleanAttribute.set(this, 'defer', value);
-  }
-
-  get crossOrigin() {
-    return stringAttribute.get(this, 'crossorigin');
-  }
-  set crossOrigin(value) {
-    stringAttribute.set(this, 'crossorigin', value);
-  }
-
-  get nomodule() {
-    return booleanAttribute.get(this, 'nomodule');
-  }
-  set nomodule(value) {
-    booleanAttribute.set(this, 'nomodule', value);
-  }
-
-  get referrerPolicy() {
-    return stringAttribute.get(this, 'referrerpolicy');
-  }
-  set referrerPolicy(value) {
-    stringAttribute.set(this, 'referrerpolicy', value);
-  }
-
-  get nonce() {
-    return stringAttribute.get(this, 'nonce');
-  }
-  set nonce(value) {
-    stringAttribute.set(this, 'nonce', value);
-  }
-
-  get async() {
-    return booleanAttribute.get(this, 'async');
-  }
-  set async(value) {
-    booleanAttribute.set(this, 'async', value);
-  }
-
-  get text() { return this.textContent; }
-  set text(content) { this.textContent = content; }
-}
-
-registerHTMLClass(tagName$g, HTMLScriptElement);
-
-/**
- * @implements globalThis.HTMLFrameElement
- */
-class HTMLFrameElement extends HTMLElement {
-  constructor(ownerDocument, localName = 'frame') {
-    super(ownerDocument, localName);
-  }
-}
-
-const tagName$f = 'iframe';
-
-/**
- * @implements globalThis.HTMLIFrameElement
- */
-class HTMLIFrameElement extends HTMLElement {
-  constructor(ownerDocument, localName = tagName$f) {
-    super(ownerDocument, localName);
-  }
-
-  /* c8 ignore start */
-  get src() { return stringAttribute.get(this, 'src'); }
-  set src(value) { stringAttribute.set(this, 'src', value); }
-
-  get srcdoc() { return stringAttribute.get(this, "srcdoc"); }
-  set srcdoc(value) { stringAttribute.set(this, "srcdoc", value); }
-
-  get name() { return stringAttribute.get(this, "name"); }
-  set name(value) { stringAttribute.set(this, "name", value); }
-
-  get allow() { return stringAttribute.get(this, "allow"); }
-  set allow(value) { stringAttribute.set(this, "allow", value); }
-
-  get allowFullscreen() { return booleanAttribute.get(this, "allowfullscreen"); }
-  set allowFullscreen(value) { booleanAttribute.set(this, "allowfullscreen", value); }
-  
-  get referrerPolicy() { return stringAttribute.get(this, "referrerpolicy"); }
-  set referrerPolicy(value) { stringAttribute.set(this, "referrerpolicy", value); }
-  
-  get loading() { return stringAttribute.get(this, "loading"); }
-  set loading(value) { stringAttribute.set(this, "loading", value); }
-  /* c8 ignore stop */
-}
-
-registerHTMLClass(tagName$f, HTMLIFrameElement);
-
-/**
- * @implements globalThis.HTMLObjectElement
- */
-class HTMLObjectElement extends HTMLElement {
-  constructor(ownerDocument, localName = 'object') {
-    super(ownerDocument, localName);
-  }
-}
-
-/**
- * @implements globalThis.HTMLHeadElement
- */
-class HTMLHeadElement extends HTMLElement {
-  constructor(ownerDocument, localName = 'head') {
-    super(ownerDocument, localName);
-  }
-}
-
-/**
- * @implements globalThis.HTMLBodyElement
- */
-class HTMLBodyElement extends HTMLElement {
-  constructor(ownerDocument, localName = 'body') {
-    super(ownerDocument, localName);
-  }
-}
+var CSSselect = /*#__PURE__*/Object.freeze({
+    __proto__: null,
+    _compileUnsafe: _compileUnsafe,
+    compile: compile,
+    default: selectAll,
+    is: is,
+    prepareContext: prepareContext,
+    selectAll: selectAll,
+    selectOne: selectOne
+});
 
 // @ts-nocheck
 // src/data/gen/property-list.ts
@@ -14698,7 +12796,7 @@ var CSSStyleSheet = class CSSStyleSheet extends StyleSheet {
 		}
 	}
 	_unregisterProperties() {
-		for (const name of this._registeredProperties) ParseHooks.unregisterPropertyRule(name);
+		for (const name of this._registeredProperties) ParseHooks.unregisterPropertyRule();
 		this._registeredProperties = [];
 	}
 	constructor(options = {}) {
@@ -14837,7 +12935,7 @@ var CSSStyleRule = class CSSStyleRule extends CSSGroupingRule {
 		super(rules, parseRuleInBlock);
 		this._selectorText = selectorText;
 		this._selectorAST = selectorAST;
-		this._style = new CSSStyleDeclaration(styleDeclarations);
+		this._style = new CSSStyleDeclaration$1(styleDeclarations);
 		this._style._parentRule = this;
 		hideInternalFields(this);
 	}
@@ -15332,7 +13430,7 @@ var CSSNestedDeclarations = class extends CSSRule {
 	/** @internal */ _style;
 	constructor(styleDeclarations) {
 		super();
-		this._style = new CSSStyleDeclaration(styleDeclarations);
+		this._style = new CSSStyleDeclaration$1(styleDeclarations);
 		this._style._parentRule = this;
 		hideInternalFields(this);
 	}
@@ -16193,7 +14291,7 @@ var Parser = class Parser {
 		return rule;
 	}
 	parseStyleAttribute() {
-		return new CSSStyleDeclaration(this.consumeDeclarationsFromBlockContents(this.parseComponentValues()));
+		return new CSSStyleDeclaration$1(this.consumeDeclarationsFromBlockContents(this.parseComponentValues()));
 	}
 	parseStyleSheetContents() {
 		return this.consumeListOfRules(true);
@@ -17349,7 +15447,7 @@ function createStyleProxy(target) {
 		}
 	});
 }
-var CSSStyleDeclaration = class extends CSSStyleProperties {
+var CSSStyleDeclaration$1 = class CSSStyleDeclaration extends CSSStyleProperties {
 	/** @internal */ _declarations;
 	/** @internal */ _rawDeclarations;
 	/** @internal */ _declMap;
@@ -17708,7 +15806,7 @@ var CSSStyleDeclaration = class extends CSSStyleProperties {
 				const expanded = shorthand.expand(compVals);
 				if (expanded) {
 					if (ParseHooks.validatePropertyValue) {
-						for (const [lh, val] of Object.entries(expanded)) if (!ParseHooks.validatePropertyValue(lh, serialize(val), val)) ;
+						for (const [lh, val] of Object.entries(expanded)) if (!ParseHooks.validatePropertyValue(lh, serialize(val))) ;
 					}
 					for (const [lh, val] of Object.entries(expanded)) this._setPropertyInternal(lh, serialize(val), normalizedPriority, false, property === "all" || fromAll);
 					if (notify) {
@@ -17888,8 +15986,8 @@ var CSSStyleDeclaration = class extends CSSStyleProperties {
 		for (let i = 0; i < this.length; i++) yield this.item(i);
 	}
 };
-applyWebIDLInterface(CSSStyleDeclaration);
-var CSSKeyframeStyleDeclaration = class extends CSSStyleDeclaration {
+applyWebIDLInterface(CSSStyleDeclaration$1);
+var CSSKeyframeStyleDeclaration = class extends CSSStyleDeclaration$1 {
 	/** @internal */
 	get _filterDeclarationsInConstructor() {
 		return true;
@@ -17899,14 +15997,14 @@ var CSSKeyframeStyleDeclaration = class extends CSSStyleDeclaration {
 		return property !== "animation-name" && super._isPropertySupported(property);
 	}
 };
-var CSSFontFaceDescriptors = class extends CSSStyleDeclaration {
+var CSSFontFaceDescriptors = class extends CSSStyleDeclaration$1 {
 	/** @internal */
 	_isPropertySupported(property) {
 		return super._isPropertySupported(property) || FONT_FACE_DESCRIPTORS.has(property);
 	}
 };
 const PAGE_DESCRIPTORS_INTERNAL = Symbol("CSSPageDescriptors.internal");
-var CSSPageDescriptors = class extends CSSStyleDeclaration {
+var CSSPageDescriptors = class extends CSSStyleDeclaration$1 {
 	/** @internal */
 	get _filterDeclarationsInConstructor() {
 		return true;
@@ -17941,7 +16039,7 @@ function defineDescriptorProperties(proto, dashedProps, skip) {
 	}
 }
 defineDescriptorProperties(CSSPageDescriptors.prototype, PAGE_DESCRIPTOR_PROPERTIES);
-var CSSPositionTryDescriptors = class extends CSSStyleDeclaration {
+var CSSPositionTryDescriptors = class extends CSSStyleDeclaration$1 {
 	/** @internal */
 	get _filterDeclarationsInConstructor() {
 		return true;
@@ -17964,11 +16062,2093 @@ var CSSPositionTryDescriptors = class extends CSSStyleDeclaration {
 	}
 };
 defineDescriptorProperties(CSSPositionTryDescriptors.prototype, POSITION_TRY_ALLOWED_PROPERTIES, "inset-area");
-var CSSMarginDescriptors = class extends CSSStyleDeclaration {};
+var CSSMarginDescriptors = class extends CSSStyleDeclaration$1 {};
 applyWebIDLInterface(CSSFontFaceDescriptors);
 applyWebIDLInterface(CSSPageDescriptors);
 applyWebIDLInterface(CSSPositionTryDescriptors);
 applyWebIDLInterface(CSSMarginDescriptors);
+
+// src/parse-entry.ts
+/**
+* @license
+* Copyright 2026 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*     https://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+
+var cssomnom = /*#__PURE__*/Object.freeze({
+    __proto__: null,
+    CSSConditionRule: CSSConditionRule,
+    CSSContainerRule: CSSContainerRule,
+    CSSCounterStyleRule: CSSCounterStyleRule,
+    CSSCustomMediaRule: CSSCustomMediaRule,
+    CSSFontFaceDescriptors: CSSFontFaceDescriptors,
+    CSSFontFaceRule: CSSFontFaceRule,
+    CSSFontFeatureValuesMap: CSSFontFeatureValuesMap,
+    CSSFontFeatureValuesRule: CSSFontFeatureValuesRule,
+    CSSGroupingRule: CSSGroupingRule,
+    CSSImportRule: CSSImportRule,
+    CSSKeyframeRule: CSSKeyframeRule,
+    CSSKeyframesRule: CSSKeyframesRule,
+    CSSLayerBlockRule: CSSLayerBlockRule,
+    CSSLayerStatementRule: CSSLayerStatementRule,
+    CSSMarginDescriptors: CSSMarginDescriptors,
+    CSSMarginRule: CSSMarginRule,
+    CSSMediaRule: CSSMediaRule,
+    CSSNamespaceRule: CSSNamespaceRule,
+    CSSNestedDeclarations: CSSNestedDeclarations,
+    CSSPageDescriptors: CSSPageDescriptors,
+    CSSPageRule: CSSPageRule,
+    CSSPositionTryDescriptors: CSSPositionTryDescriptors,
+    CSSPositionTryRule: CSSPositionTryRule,
+    CSSPropertyRule: CSSPropertyRule,
+    CSSRule: CSSRule,
+    CSSRuleList: CSSRuleList,
+    CSSScopeRule: CSSScopeRule,
+    CSSStartingStyleRule: CSSStartingStyleRule,
+    CSSStyleDeclaration: CSSStyleDeclaration$1,
+    CSSStyleProperties: CSSStyleProperties,
+    CSSStyleRule: CSSStyleRule,
+    CSSStyleSheet: CSSStyleSheet,
+    CSSSupportsRule: CSSSupportsRule,
+    CSSViewTransitionRule: CSSViewTransitionRule,
+    MediaList: MediaList,
+    StyleSheet: StyleSheet,
+    StyleSheetList: StyleSheetList,
+    parse: parse$1
+});
+
+// The worker build bundles every dependency, so they are imported up front.
+
+const modules = {'css-select': CSSselect, 'cssomnom/parse': cssomnom};
+
+const lazy = name => modules[name];
+
+const {isArray} = Array;
+
+/* c8 ignore start */
+const isTag = ({nodeType}) => nodeType === ELEMENT_NODE;
+
+const existsOne = (test, elements) => elements.some(
+  element => isTag(element) && (
+    test(element) ||
+    existsOne(test, getChildren(element))
+  )
+);
+
+const getAttributeValue = (element, name) => name === 'class' ?
+  (element.getAttributeNode('class')?.value ?? null) : element.getAttribute(name);
+
+const getChildren = ({childNodes}) => childNodes;
+
+const getName = (element) => {
+  const {localName} = element;
+  return ignoreCase(element) ? localName.toLowerCase() : localName;
+};
+
+const getParent = ({parentNode}) => parentNode;
+
+const getSiblings = element => {
+  const {parentNode} = element;
+  return parentNode ? getChildren(parentNode) : element;
+};
+
+const getText = node => {
+  if (isArray(node))
+    return node.map(getText).join('');
+  if (isTag(node))
+    return getText(getChildren(node));
+  if (node.nodeType === TEXT_NODE)
+    return node.data;
+  return '';
+};
+
+const hasAttrib = (element, name) => element.hasAttribute(name);
+
+const removeSubsets = nodes => {
+  let {length} = nodes;
+  while (length--) {
+    const node = nodes[length];
+    if (length && -1 < nodes.lastIndexOf(node, length - 1)) {
+      nodes.splice(length, 1);
+      continue;
+    }
+    for (let {parentNode} = node; parentNode; parentNode = parentNode.parentNode) {
+      if (nodes.includes(parentNode)) {
+        nodes.splice(length, 1);
+        break;
+      }
+    }
+  }
+  return nodes;
+};
+
+const findAll = (test, nodes) => {
+  const matches = [];
+  for (const node of nodes) {
+    if (isTag(node)) {
+      if (test(node))
+        matches.push(node);
+      matches.push(...findAll(test, getChildren(node)));
+    }
+  }
+  return matches;
+};
+
+const findOne = (test, nodes) => {
+  for (let node of nodes)
+    if (test(node) || (node = findOne(test, getChildren(node))))
+      return node;
+  return null;
+};
+/* c8 ignore stop */
+
+const adapter = {
+  isTag,
+  existsOne,
+  getAttributeValue,
+  getChildren,
+  getName,
+  getParent,
+  getSiblings,
+  getText,
+  hasAttrib,
+  removeSubsets,
+  findAll,
+  findOne
+};
+
+const prepareMatch = (element, selectors) => lazy('css-select').compile(
+  selectors,
+  {
+    context: selectors.includes(':scope') ? element : void 0,
+    xmlMode: !ignoreCase(element),
+    adapter
+  }
+);
+
+const matches = (element, selectors) => lazy('css-select').is(
+  element,
+  selectors,
+  {
+    strict: true,
+    context: selectors.includes(':scope') ? element : void 0,
+    xmlMode: !ignoreCase(element),
+    adapter
+  }
+);
+
+/**
+ * @implements globalThis.Text
+ */
+let Text$1 = class Text extends CharacterData$1 {
+  constructor(ownerDocument, data = '') {
+    super(ownerDocument, '#text', TEXT_NODE, data);
+  }
+
+  get wholeText() {
+    const text = [];
+    let {previousSibling, nextSibling} = this;
+    while (previousSibling) {
+      if (previousSibling.nodeType === TEXT_NODE)
+        text.unshift(previousSibling[VALUE]);
+      else
+        break;
+      previousSibling = previousSibling.previousSibling;
+    }
+    text.push(this[VALUE]);
+    while (nextSibling) {
+      if (nextSibling.nodeType === TEXT_NODE)
+        text.push(nextSibling[VALUE]);
+      else
+        break;
+      nextSibling = nextSibling.nextSibling;
+    }
+    return text.join('');
+  }
+
+  cloneNode() {
+    const {ownerDocument, [VALUE]: data} = this;
+    return new Text(ownerDocument, data);
+  }
+
+  toString() { return escape(this[VALUE]); }
+};
+
+// https://dom.spec.whatwg.org/#interface-parentnode
+// Document, DocumentFragment, Element
+
+
+const isNode = node => node instanceof Node$1;
+
+const insert = (parentNode, child, nodes) => {
+  const {ownerDocument} = parentNode;
+  for (const node of nodes)
+    parentNode.insertBefore(
+      isNode(node) ? node : new Text$1(ownerDocument, node),
+      child
+    );
+};
+
+/** @typedef { import('../interface/element.js').Element & {
+    [typeof NEXT]: NodeStruct,
+    [typeof PREV]: NodeStruct,
+    [typeof START]: NodeStruct,
+    nodeType: typeof ATTRIBUTE_NODE | typeof DOCUMENT_FRAGMENT_NODE | typeof ELEMENT_NODE | typeof TEXT_NODE | typeof NODE_END | typeof COMMENT_NODE | typeof CDATA_SECTION_NODE,
+    ownerDocument: Document,
+    parentNode: ParentNode,
+}} NodeStruct */
+
+class ParentNode extends Node$1 {
+  constructor(ownerDocument, localName, nodeType) {
+    super(ownerDocument, localName, nodeType);
+    this[PRIVATE] = null;
+    /** @type {NodeStruct} */
+    this[NEXT] = this[END] = {
+      [NEXT]: null,
+      [PREV]: this,
+      [START]: this,
+      nodeType: NODE_END,
+      ownerDocument: this.ownerDocument,
+      parentNode: null
+    };
+  }
+
+  get childNodes() {
+    const childNodes = new NodeList;
+    let {firstChild} = this;
+    while (firstChild) {
+      childNodes.push(firstChild);
+      firstChild = nextSibling(firstChild);
+    }
+    return childNodes;
+  }
+
+  get children() {
+    const children = new NodeList;
+    let {firstElementChild} = this;
+    while (firstElementChild) {
+      children.push(firstElementChild);
+      firstElementChild = nextElementSibling$1(firstElementChild);
+    }
+    return children;
+  }
+
+  /**
+   * @returns {NodeStruct | null}
+   */
+  get firstChild() {
+    let {[NEXT]: next, [END]: end} = this;
+    while (next.nodeType === ATTRIBUTE_NODE)
+      next = next[NEXT];
+    return next === end ? null : next;
+  }
+
+  /**
+   * @returns {NodeStruct | null}
+   */
+  get firstElementChild() {
+    let {firstChild} = this;
+    while (firstChild) {
+      if (firstChild.nodeType === ELEMENT_NODE)
+        return firstChild;
+      firstChild = nextSibling(firstChild);
+    }
+    return null;
+  }
+
+  get lastChild() {
+    const prev = this[END][PREV];
+    switch (prev.nodeType) {
+      case NODE_END:
+        return prev[START];
+      case ATTRIBUTE_NODE:
+        return null;
+    }
+    return prev === this ? null : prev;
+  }
+
+  get lastElementChild() {
+    let {lastChild} = this;
+    while (lastChild) {
+      if (lastChild.nodeType === ELEMENT_NODE)
+        return lastChild;
+      lastChild = previousSibling(lastChild);
+    }
+    return null;
+  }
+
+  get childElementCount() {
+    return this.children.length;
+  }
+
+  prepend(...nodes) {
+    insert(this, this.firstChild, nodes);
+  }
+
+  append(...nodes) {
+    insert(this, this[END], nodes);
+  }
+
+  replaceChildren(...nodes) {
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end && next.nodeType === ATTRIBUTE_NODE)
+      next = next[NEXT];
+    while (next !== end) {
+      const after = getEnd(next)[NEXT];
+      next.remove();
+      next = after;
+    }
+    if (nodes.length)
+      insert(this, end, nodes);
+  }
+
+  getElementsByClassName(className) {
+    const elements = new NodeList;
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      if (
+        next.nodeType === ELEMENT_NODE &&
+        next.hasAttribute('class') &&
+        next.classList.has(className)
+      )
+        elements.push(next);
+      next = next[NEXT];
+    }
+    return elements;
+  }
+
+  getElementsByTagName(tagName) {
+    const elements = new NodeList;
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      if (next.nodeType === ELEMENT_NODE && (
+        next.localName === tagName ||
+        localCase(next) === tagName
+      ))
+        elements.push(next);
+      next = next[NEXT];
+    }
+    return elements;
+  }
+
+  querySelector(selectors) {
+    const matches = prepareMatch(this, selectors);
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      if (next.nodeType === ELEMENT_NODE && matches(next))
+        return next;
+      next = next.nodeType === ELEMENT_NODE && next.localName === 'template' ? next[END] : next[NEXT];
+    }
+    return null;
+  }
+
+  querySelectorAll(selectors) {
+    const matches = prepareMatch(this, selectors);
+    const elements = new NodeList;
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      if (next.nodeType === ELEMENT_NODE && matches(next))
+        elements.push(next);
+      next = next.nodeType === ELEMENT_NODE && next.localName === 'template' ? next[END] : next[NEXT];
+    }
+    return elements;
+  }
+
+  appendChild(node) {
+    return this.insertBefore(node, this[END]);
+  }
+
+  contains(node) {
+    let parentNode = node;
+    while (parentNode && parentNode !== this)
+      parentNode = parentNode.parentNode;
+    return parentNode === this;
+  }
+
+  insertBefore(node, before = null) {
+    if (node === before)
+      return node;
+    if (node === this)
+      throw new Error('unable to append a node to itself');
+    const next = before || this[END];
+    switch (node.nodeType) {
+      case ELEMENT_NODE:
+        node.remove();
+        node.parentNode = this;
+        knownBoundaries(next[PREV], node, next);
+        moCallback(node, null);
+        connectedCallback(node);
+        break;
+      case DOCUMENT_FRAGMENT_NODE: {
+        let {[PRIVATE]: parentNode, firstChild, lastChild} = node;
+        if (firstChild) {
+          knownSegment(next[PREV], firstChild, lastChild, next);
+          knownAdjacent(node, node[END]);
+          if (parentNode)
+            parentNode.replaceChildren();
+          do {
+            firstChild.parentNode = this;
+            moCallback(firstChild, null);
+            if (firstChild.nodeType === ELEMENT_NODE)
+              connectedCallback(firstChild);
+          } while (
+            firstChild !== lastChild &&
+            (firstChild = nextSibling(firstChild))
+          );
+        }
+        break;
+      }
+      case TEXT_NODE:
+      case COMMENT_NODE:
+      case CDATA_SECTION_NODE:
+        node.remove();
+      /* eslint no-fallthrough:0 */
+      // this covers DOCUMENT_TYPE_NODE too
+      default:
+        node.parentNode = this;
+        knownSiblings(next[PREV], node, next);
+        moCallback(node, null);
+        break;
+    }
+    return node;
+  }
+
+  normalize() {
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      const {[NEXT]: $next, [PREV]: $prev, nodeType} = next;
+      if (nodeType === TEXT_NODE) {
+        if (!next[VALUE])
+          next.remove();
+        else if ($prev && $prev.nodeType === TEXT_NODE) {
+          $prev.textContent += next.textContent;
+          next.remove();
+        }
+      }
+      next = $next;
+    }
+  }
+
+  removeChild(node) {
+    if (node.parentNode !== this)
+      throw new Error('node is not a child');
+    node.remove();
+    return node;
+  }
+
+  replaceChild(node, replaced) {
+    const next = getEnd(replaced)[NEXT];
+    replaced.remove();
+    this.insertBefore(node, next);
+    return replaced;
+  }
+}
+
+// https://dom.spec.whatwg.org/#interface-nonelementparentnode
+// Document, DocumentFragment
+
+
+class NonElementParentNode extends ParentNode {
+  getElementById(id) {
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      if (next.nodeType === ELEMENT_NODE && next.id === id)
+        return next;
+      next = next[NEXT];
+    }
+    return null;
+  }
+
+  cloneNode(deep) {
+    const {ownerDocument, constructor} = this;
+    const nonEPN = new constructor(ownerDocument);
+    if (deep) {
+      const {[END]: end} = nonEPN;
+      for (const node of this.childNodes)
+        nonEPN.insertBefore(node.cloneNode(deep), end);
+    }
+    return nonEPN; 
+  }
+
+  toString() {
+    const {childNodes, localName} = this;
+    return `<${localName}>${childNodes.join('')}</${localName}>`;
+  }
+
+  toJSON() {
+    const json = [];
+    nonElementAsJSON(this, json);
+    return json;
+  }
+}
+
+/**
+ * @implements globalThis.DocumentFragment
+ */
+let DocumentFragment$1 = class DocumentFragment extends NonElementParentNode {
+  constructor(ownerDocument) {
+    super(ownerDocument, '#document-fragment', DOCUMENT_FRAGMENT_NODE);
+  }
+};
+
+/**
+ * @implements globalThis.DocumentType
+ */
+let DocumentType$1 = class DocumentType extends Node$1 {
+  constructor(ownerDocument, name, publicId = '', systemId = '') {
+    super(ownerDocument, '#document-type', DOCUMENT_TYPE_NODE);
+    this.name = name;
+    this.publicId = publicId;
+    this.systemId = systemId;
+  }
+
+  cloneNode() {
+    const {ownerDocument, name, publicId, systemId} = this;
+    return new DocumentType(ownerDocument, name, publicId, systemId);
+  }
+
+  toString() {
+    const {name, publicId, systemId} = this;
+    const hasPublic = 0 < publicId.length;
+    const str = [name];
+    if (hasPublic)
+      str.push('PUBLIC', `"${publicId}"`);
+    if (systemId.length) {
+      if (!hasPublic)
+        str.push('SYSTEM');
+      str.push(`"${systemId}"`);
+    }
+    return `<!DOCTYPE ${str.join(' ')}>`;
+  }
+
+  toJSON() {
+    const json = [];
+    documentTypeAsJSON(this, json);
+    return json;
+  }
+};
+
+/**
+ * @param {Node} node
+ * @returns {String}
+ */
+const getInnerHtml = node => node.childNodes.join('');
+
+/**
+ * @param {Node} node
+ * @param {String} html
+ */
+const setInnerHtml = (node, html) => {
+  const {ownerDocument} = node;
+  const {constructor} = ownerDocument;
+  const document = new constructor;
+  document[CUSTOM_ELEMENTS] = ownerDocument[CUSTOM_ELEMENTS];
+  const {childNodes} = parseFromString(document, ignoreCase(node), html);
+
+  node.replaceChildren(...childNodes.map(setOwnerDocument, ownerDocument));
+};
+
+function setOwnerDocument(node) {
+  node.ownerDocument = this;
+  switch (node.nodeType) {
+    case ELEMENT_NODE:
+    case DOCUMENT_FRAGMENT_NODE:
+      node.childNodes.forEach(setOwnerDocument, this);
+      break;
+  }
+  return node;
+}
+
+var uhyphen = camel => camel.replace(/(([A-Z0-9])([A-Z0-9][a-z]))|(([a-z0-9]+)([A-Z]))/g, '$2$5-$3$6')
+                             .toLowerCase();
+
+const refs$1 = new WeakMap;
+
+const key = name => `data-${uhyphen(name)}`;
+const prop = name => name.slice(5).replace(/-([a-z])/g, (_, $1) => $1.toUpperCase());
+
+const handler$2 = {
+  get(dataset, name) {
+    if (name in dataset)
+      return refs$1.get(dataset).getAttribute(key(name));
+  },
+
+  set(dataset, name, value) {
+    dataset[name] = value;
+    refs$1.get(dataset).setAttribute(key(name), value);
+    return true;
+  },
+
+  deleteProperty(dataset, name) {
+    if (name in dataset)
+      refs$1.get(dataset).removeAttribute(key(name));
+    return delete dataset[name];
+  }
+};
+
+/**
+ * @implements globalThis.DOMStringMap
+ */
+class DOMStringMap {
+  /**
+   * @param {Element} ref
+   */
+  constructor(ref) {
+    for (const {name, value} of ref.attributes) {
+      if (/^data-/.test(name))
+        this[prop(name)] = value;
+    }
+    refs$1.set(this, ref);
+    return new Proxy(this, handler$2);
+  }
+}
+
+setPrototypeOf(DOMStringMap.prototype, null);
+
+const {add} = Set.prototype;
+const addTokens = (self, tokens) => {
+  for (const token of tokens) {
+    if (token)
+      add.call(self, token);
+  }
+};
+
+const update = self => {
+  const {[OWNER_ELEMENT]: ownerElement, value} = self;
+  const attribute = ownerElement.getAttributeNode('class');
+  if (attribute)
+    attribute.value = value;
+  else {
+    setAttribute(
+      ownerElement,
+      new Attr$1(ownerElement.ownerDocument, 'class', value)
+    );
+    // adding the attribute resets the element's classList: keep this one
+    ownerElement[CLASS_LIST] = self;
+  }
+};
+
+/**
+ * @implements globalThis.DOMTokenList
+ */
+class DOMTokenList extends Set {
+
+  constructor(ownerElement) {
+    super();
+    this[OWNER_ELEMENT] = ownerElement;
+    const attribute = ownerElement.getAttributeNode('class');
+    if (attribute)
+      addTokens(this, attribute.value.split(/\s+/));
+  }
+
+  get length() { return this.size; }
+
+  get value() { return [...this].join(' '); }
+
+  /**
+   * @param  {...string} tokens
+   */
+  add(...tokens) {
+    addTokens(this, tokens);
+    update(this);
+  }
+
+  /**
+   * @param {string} token
+   */
+  contains(token) { return this.has(token); }
+
+  /**
+   * @param  {...string} tokens
+   */
+  remove(...tokens) {
+    for (const token of tokens)
+      this.delete(token);
+    update(this);
+  }
+
+  /**
+   * @param {string} token
+   * @param {boolean?} force
+   */
+  toggle(token, force) {
+    if (this.has(token)) {
+      if (force)
+        return true;
+      this.delete(token);
+      update(this);
+    }
+    else if (force || arguments.length === 1) {
+      super.add(token);
+      update(this);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * @param {string} token
+   * @param {string} newToken
+   */
+  replace(token, newToken) {
+    if (this.has(token)) {
+      this.delete(token);
+      super.add(newToken);
+      update(this);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * @param {string} token
+   */
+  supports() { return true; }
+}
+
+const refs = new WeakMap;
+
+const getKeys = style => [...style.keys()].filter(key => key !== PRIVATE);
+
+const updateKeys = style => {
+  const attr = refs.get(style).getAttributeNode('style');
+  if (!attr || attr[CHANGED] || style.get(PRIVATE) !== attr) {
+    style.clear();
+    if (attr) {
+      style.set(PRIVATE, attr);
+      for (const rule of attr[VALUE].split(/\s*;\s*/)) {
+        let [key, ...rest] = rule.split(':');
+        if (rest.length > 0) {
+          key = key.trim();
+          const value = rest.join(':').trim();
+          if (key && value)
+            style.set(key, value);
+        }
+      }
+    }
+  }
+  return attr;
+};
+
+const handler$1 = {
+  get(style, name) {
+    if (name in prototype)
+      return style[name];
+    updateKeys(style);
+    if (name === 'length')
+      return getKeys(style).length;
+    if (/^\d+$/.test(name))
+      return getKeys(style)[name];
+    return style.get(uhyphen(name)) ?? '';
+  },
+
+  set(style, name, value) {
+    if (name === 'cssText')
+      style[name] = value;
+    else {
+      let attr = updateKeys(style);
+      if (value == null)
+        style.delete(uhyphen(name));
+      else
+        style.set(uhyphen(name), value);
+      if (!attr) {
+        const element = refs.get(style);
+        attr = element.ownerDocument.createAttribute('style');
+        element.setAttributeNode(attr);
+        style.set(PRIVATE, attr);
+      }
+      attr[CHANGED] = false;
+      attr[VALUE] = style.toString();
+    }
+    return true;
+  }
+};
+
+/**
+ * @implements globalThis.CSSStyleDeclaration
+ */
+class CSSStyleDeclaration extends Map {
+  constructor(element) {
+    super();
+    refs.set(this, element);
+    /* c8 ignore start */
+    return new Proxy(this, handler$1);
+    /* c8 ignore stop */
+  }
+
+  get cssText() {
+    return this.toString();
+  }
+
+  set cssText(value) {
+    refs.get(this).setAttribute('style', value);
+  }
+
+  getPropertyValue(name) {
+    const self = this[PRIVATE];
+    return handler$1.get(self, name);
+  }
+
+  setProperty(name, value) {
+    const self = this[PRIVATE];
+    handler$1.set(self, name, value);
+  }
+
+  removeProperty(name) {
+    const self = this[PRIVATE];
+    handler$1.set(self, name, null);
+  }
+
+  [Symbol.iterator]() {
+    const self = this[PRIVATE];
+    updateKeys(self);
+    const keys = getKeys(self);
+    const {length} = keys;
+    let i = 0;
+    return {
+      next() {
+        const done = i === length;
+        return {done, value: done ? null : keys[i++]};
+      }
+    };
+  }
+
+  get[PRIVATE]() { return this; }
+
+  toString() {
+    const self = this[PRIVATE];
+    updateKeys(self);
+    const cssText = [];
+    self.forEach(push, cssText);
+    return cssText.join(';');
+  }
+}
+
+const {prototype} = CSSStyleDeclaration;
+
+function push(value, key) {
+  if (key !== PRIVATE)
+    this.push(`${key}:${value}`);
+}
+
+// https://dom.spec.whatwg.org/#interface-event
+
+/* c8 ignore start */
+
+// Node 15 has Event but 14 and 12 don't
+const BUBBLING_PHASE = 3;
+const AT_TARGET = 2;
+const CAPTURING_PHASE = 1;
+const NONE = 0;
+
+function getCurrentTarget(ev) {
+  return ev.currentTarget;
+}
+
+/**
+ * @implements globalThis.Event
+ */
+class GlobalEvent {
+    static get BUBBLING_PHASE() { return BUBBLING_PHASE; }
+    static get AT_TARGET() { return AT_TARGET; }
+    static get CAPTURING_PHASE() { return CAPTURING_PHASE; }
+    static get NONE() { return NONE; }
+
+    constructor(type, eventInitDict = {}) {
+      this.type = type;
+      this.bubbles = !!eventInitDict.bubbles;
+      this.cancelBubble = false;
+      this._stopImmediatePropagationFlag = false;
+      this.cancelable = !!eventInitDict.cancelable;
+      this.eventPhase = this.NONE;
+      this.timeStamp = Date.now();
+      this.defaultPrevented = false;
+      this.originalTarget = null;
+      this.returnValue = null;
+      this.srcElement = null;
+      this.target = null;
+      this._path = [];
+    }
+
+    get BUBBLING_PHASE() { return BUBBLING_PHASE; }
+    get AT_TARGET() { return AT_TARGET; }
+    get CAPTURING_PHASE() { return CAPTURING_PHASE; }
+    get NONE() { return NONE; }
+
+    preventDefault() { this.defaultPrevented = true; }
+
+    // simplified implementation, should be https://dom.spec.whatwg.org/#dom-event-composedpath
+    composedPath() {
+      return this._path.map(getCurrentTarget);
+    }
+
+    stopPropagation() {
+      this.cancelBubble = true;
+    }
+    
+    stopImmediatePropagation() {
+      this.stopPropagation();
+      this._stopImmediatePropagationFlag = true;
+    }
+  }
+
+/* c8 ignore stop */
+
+/**
+ * @implements globalThis.NamedNodeMap
+ */
+class NamedNodeMap extends Array {
+  constructor(ownerElement) {
+    super();
+    this.ownerElement = ownerElement;
+  }
+
+  getNamedItem(name) {
+    return this.ownerElement.getAttributeNode(name);
+  }
+
+  setNamedItem(attr) {
+    this.ownerElement.setAttributeNode(attr);
+    this.unshift(attr);
+  }
+
+  removeNamedItem(name) {
+    const item = this.getNamedItem(name);
+    this.ownerElement.removeAttribute(name);
+    this.splice(this.indexOf(item), 1);
+  }
+
+  item(index) {
+    return index < this.length ? this[index] : null;
+  }
+
+  /* c8 ignore start */
+  getNamedItemNS(_, name) {
+    return this.getNamedItem(name);
+  }
+
+  setNamedItemNS(_, attr) {
+    return this.setNamedItem(attr);
+  }
+
+  removeNamedItemNS(_, name) {
+    return this.removeNamedItem(name);
+  }
+  /* c8 ignore stop */
+}
+
+/**
+ * @implements globalThis.ShadowRoot
+ */
+let ShadowRoot$1 = class ShadowRoot extends NonElementParentNode {
+  constructor(host) {
+    super(host.ownerDocument, '#shadow-root', DOCUMENT_FRAGMENT_NODE);
+    this.host = host;
+  }
+
+  get innerHTML() {
+    return getInnerHtml(this);
+  }
+  set innerHTML(html) {
+    setInnerHtml(this, html);
+  }
+};
+
+// https://dom.spec.whatwg.org/#interface-element
+
+
+// <utils>
+const attributesHandler = {
+  get(target, key) {
+    return key in target ? target[key] : target.find(({name}) => name === key);
+  }
+};
+
+const create = (ownerDocument, element, localName)  => {
+  if ('ownerSVGElement' in element) {
+    const svg = ownerDocument.createElementNS(SVG_NAMESPACE, localName);
+    svg.ownerSVGElement = element.ownerSVGElement;
+    return svg;
+  }
+  return ownerDocument.createElement(localName);
+};
+
+const isVoid = ({localName, ownerDocument}) => {
+  return ownerDocument[MIME].voidElements.test(localName);
+};
+
+// </utils>
+
+/**
+ * @implements globalThis.Element
+ */
+let Element$1 = class Element extends ParentNode {
+  constructor(ownerDocument, localName) {
+    super(ownerDocument, localName, ELEMENT_NODE);
+    this[CLASS_LIST] = null;
+    this[DATASET] = null;
+    this[STYLE] = null;
+  }
+
+  // <Mixins>
+  get isConnected() { return isConnected(this); }
+  get parentElement() { return parentElement(this); }
+  get previousSibling() { return previousSibling(this); }
+  get nextSibling() { return nextSibling(this); }
+  get namespaceURI() {
+    return 'http://www.w3.org/1999/xhtml';
+  }
+
+  get previousElementSibling() { return previousElementSibling(this); }
+  get nextElementSibling() { return nextElementSibling$1(this); }
+
+  before(...nodes) { before(this, nodes); }
+  after(...nodes) { after(this, nodes); }
+  replaceWith(...nodes) { replaceWith(this, nodes); }
+  remove() { remove(this[PREV], this, this[END][NEXT]); }
+  // </Mixins>
+
+  // <specialGetters>
+  get id() { return stringAttribute.get(this, 'id'); }
+  set id(value) { stringAttribute.set(this, 'id', value); }
+
+  get className() {
+    const attribute = this.getAttributeNode('class');
+    return attribute ? attribute.value : '';
+  }
+  set className(value) { this.setAttribute('class', value); }
+
+  get nodeName() { return localCase(this); }
+  get tagName() { return localCase(this); }
+
+  get classList() {
+    return this[CLASS_LIST] || (
+      this[CLASS_LIST] = new DOMTokenList(this)
+    );
+  }
+
+  get dataset() {
+    return this[DATASET] || (
+      this[DATASET] = new DOMStringMap(this)
+    );
+  }
+
+  getBoundingClientRect() {
+    return {
+      x: 0,
+      y: 0,
+      bottom: 0,
+      height: 0,
+      left: 0,
+      right: 0,
+      top: 0,
+      width: 0
+    };
+  }
+
+  get nonce() { return stringAttribute.get(this, 'nonce'); }
+  set nonce(value) { stringAttribute.set(this, 'nonce', value); }
+
+  get style() {
+    return this[STYLE] || (
+      this[STYLE] = new CSSStyleDeclaration(this)
+    );
+  }
+
+  get tabIndex() { return numericAttribute.get(this, 'tabindex') || -1; }
+  set tabIndex(value) { numericAttribute.set(this, 'tabindex', value); }
+
+  get slot() { return stringAttribute.get(this, 'slot'); }
+  set slot(value) { stringAttribute.set(this, 'slot', value); }
+  // </specialGetters>
+
+
+  // <contentRelated>
+  get innerText() {
+    const text = [];
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      if (next.nodeType === TEXT_NODE) {
+        text.push(next.textContent.replace(/\s+/g, ' '));
+      } else if(
+        text.length && next[NEXT] != end &&
+        BLOCK_ELEMENTS.has(next.tagName)
+      ) {
+        text.push('\n');
+      }
+      next = next[NEXT];
+    }
+    return text.join('');
+  }
+
+  /**
+   * @returns {String}
+   */
+  get textContent() {
+    const text = [];
+    let {[NEXT]: next, [END]: end} = this;
+    while (next !== end) {
+      const nodeType = next.nodeType;
+      if (nodeType === TEXT_NODE || nodeType === CDATA_SECTION_NODE)
+        text.push(next.textContent);
+      next = next[NEXT];
+    }
+    return text.join('');
+  }
+
+  set textContent(text) {
+    this.replaceChildren();
+    if (text != null && text !== '')
+      this.appendChild(new Text$1(this.ownerDocument, text));
+  }
+
+  get innerHTML() {
+    return getInnerHtml(this);
+  }
+  set innerHTML(html) {
+    setInnerHtml(this, html);
+  }
+
+  get outerHTML() { return this.toString(); }
+  set outerHTML(html) {
+    const template = this.ownerDocument.createElement('');
+    template.innerHTML = html;
+    this.replaceWith(...template.childNodes);
+  }
+  // </contentRelated>
+
+  // <attributes>
+  get attributes() {
+    const attributes = new NamedNodeMap(this);
+    let next = this[NEXT];
+    while (next.nodeType === ATTRIBUTE_NODE) {
+      attributes.push(next);
+      next = next[NEXT];
+    }
+    return new Proxy(attributes, attributesHandler);
+  }
+
+  focus() { this.dispatchEvent(new GlobalEvent('focus')); }
+
+  getAttribute(name) {
+    if (name === 'class')
+      return this.className;
+    const attribute = this.getAttributeNode(name);
+    return attribute && (ignoreCase(this) ? attribute.value : escape(attribute.value));
+  }
+
+  getAttributeNode(name) {
+    let next = this[NEXT];
+    while (next.nodeType === ATTRIBUTE_NODE) {
+      if (next.name === name)
+        return next;
+      next = next[NEXT];
+    }
+    return null;
+  }
+
+  getAttributeNames() {
+    const attributes = new NodeList;
+    let next = this[NEXT];
+    while (next.nodeType === ATTRIBUTE_NODE) {
+      attributes.push(next.name);
+      next = next[NEXT];
+    }
+    return attributes;
+  }
+
+  hasAttribute(name) { return !!this.getAttributeNode(name); }
+  hasAttributes() { return this[NEXT].nodeType === ATTRIBUTE_NODE; }
+
+  removeAttribute(name) {
+    if (name === 'class' && this[CLASS_LIST])
+        this[CLASS_LIST].clear();
+    let next = this[NEXT];
+    while (next.nodeType === ATTRIBUTE_NODE) {
+      if (next.name === name) {
+        removeAttribute(this, next);
+        return;
+      }
+      next = next[NEXT];
+    }
+  }
+
+  removeAttributeNode(attribute) {
+    let next = this[NEXT];
+    while (next.nodeType === ATTRIBUTE_NODE) {
+      if (next === attribute) {
+        removeAttribute(this, next);
+        return;
+      }
+      next = next[NEXT];
+    }
+  }
+
+  setAttribute(name, value) {
+    const attribute = this.getAttributeNode(name);
+    if (attribute) {
+      attribute.value = value;
+      // classList is built again from the attribute when it is next read
+      if (name === 'class')
+        this[CLASS_LIST] = null;
+    }
+    else
+      setAttribute(this, new Attr$1(this.ownerDocument, name, value));
+  }
+
+  setAttributeNode(attribute) {
+    const {name} = attribute;
+    const previously = this.getAttributeNode(name);
+    if (previously !== attribute) {
+      if (previously)
+        this.removeAttributeNode(previously);
+      const {ownerElement} = attribute;
+      if (ownerElement)
+        ownerElement.removeAttributeNode(attribute);
+      setAttribute(this, attribute);
+    }
+    return previously;
+  }
+
+  toggleAttribute(name, force) {
+    if (this.hasAttribute(name)) {
+      if (!force) {
+        this.removeAttribute(name);
+        return false;
+      }
+      return true;
+    }
+    else if (force || arguments.length === 1) {
+      this.setAttribute(name, '');
+      return true;
+    }
+    return false;
+  }
+  // </attributes>
+
+  // <ShadowDOM>
+  get shadowRoot() {
+    if (shadowRoots.has(this)) {
+      const {mode, shadowRoot} = shadowRoots.get(this);
+      if (mode === 'open')
+        return shadowRoot;
+    }
+    return null;
+  }
+
+  attachShadow(init) {
+    if (shadowRoots.has(this))
+      throw new Error('operation not supported');
+    // TODO: shadowRoot should be likely a specialized class that extends DocumentFragment
+    //       but until DSD is out, I am not sure I should spend time on this.
+    const shadowRoot = new ShadowRoot$1(this);
+    shadowRoots.set(this, {
+      mode: init.mode,
+      shadowRoot
+    });
+    return shadowRoot;
+  }
+  // </ShadowDOM>
+
+  // <selectors>
+  matches(selectors) { return matches(this, selectors); }
+  closest(selectors) {
+    let parentElement = this;
+    const matches = prepareMatch(parentElement, selectors);
+    while (parentElement && !matches(parentElement))
+      parentElement = parentElement.parentElement;
+    return parentElement;
+  }
+  // </selectors>
+
+  // <insertAdjacent>
+  insertAdjacentElement(position, element) {
+    const {parentElement} = this;
+    switch (position) {
+      case 'beforebegin':
+        if (parentElement) {
+          parentElement.insertBefore(element, this);
+          break;
+        }
+        return null;
+      case 'afterbegin':
+        this.insertBefore(element, this.firstChild);
+        break;
+      case 'beforeend':
+        this.insertBefore(element, null);
+        break;
+      case 'afterend':
+        if (parentElement) {
+          parentElement.insertBefore(element, this.nextSibling);
+          break;
+        }
+        return null;
+    }
+    return element;
+  }
+
+  insertAdjacentHTML(position, html) {
+    this.insertAdjacentElement(position, htmlToFragment(this.ownerDocument, html));
+  }
+
+  insertAdjacentText(position, text) {
+    const node = this.ownerDocument.createTextNode(text);
+    this.insertAdjacentElement(position, node);
+  }
+  // </insertAdjacent>
+
+  cloneNode(deep = false) {
+    const {ownerDocument, localName} = this;
+    const addNext = next => {
+      next.parentNode = parentNode;
+      knownAdjacent($next, next);
+      $next = next;
+    };
+    const clone = create(ownerDocument, this, localName);
+    let parentNode = clone, $next = clone;
+    let {[NEXT]: next, [END]: prev} = this;
+    while (next !== prev && (deep || next.nodeType === ATTRIBUTE_NODE)) {
+      switch (next.nodeType) {
+        case NODE_END:
+          knownAdjacent($next, parentNode[END]);
+          $next = parentNode[END];
+          parentNode = parentNode.parentNode;
+          break;
+        case ELEMENT_NODE: {
+          const node = create(ownerDocument, next, next.localName);
+          addNext(node);
+          parentNode = node;
+          break;
+        }
+        case ATTRIBUTE_NODE: {
+          const attr = next.cloneNode(deep);
+          attr.ownerElement = parentNode;
+          addNext(attr);
+          break;
+        }
+        case TEXT_NODE:
+        case COMMENT_NODE:
+        case CDATA_SECTION_NODE:
+          addNext(next.cloneNode(deep));
+          break;
+      }
+      next = next[NEXT];
+    }
+    knownAdjacent($next, clone[END]);
+    return clone;
+  }
+
+  // <custom>
+  toString() {
+    let out = '';
+    const {[END]: end} = this;
+    let next = {[NEXT]: this};
+    let isOpened = false;
+    do {
+      next = next[NEXT];
+      switch (next.nodeType) {
+        case ATTRIBUTE_NODE: {
+          const attr = ' ' + next;
+          switch (attr) {
+            case ' id':
+            case ' class':
+            case ' style':
+              break;
+            default:
+              out += attr;
+          }
+          break;
+        }
+        case NODE_END: {
+          const start = next[START];
+          if (isOpened) {
+            if ('ownerSVGElement' in start)
+              out += ' />';
+            else if (isVoid(start))
+              out += ignoreCase(start) ? '>' : ' />';
+            else
+              out += `></${start.localName}>`;
+            isOpened = false;
+          }
+          else
+            out += `</${start.localName}>`;
+          break;
+        }
+        case ELEMENT_NODE:
+          if (isOpened)
+            out += '>';
+          if (next.toString !== this.toString) {
+            out += next.toString();
+            next = next[END];
+            isOpened = false;
+          }
+          else {
+            out += `<${next.localName}`;
+            isOpened = true;
+          }
+          break;
+        case TEXT_NODE:
+        case COMMENT_NODE:
+        case CDATA_SECTION_NODE:
+          out += (isOpened ? '>' : '') + next;
+          isOpened = false;
+          break;
+      }
+    } while (next !== end);
+    return out;
+  }
+
+  toJSON() {
+    const json = [];
+    elementAsJSON(this, json);
+    return json;
+  }
+  // </custom>
+
+
+  /* c8 ignore start */
+  getAttributeNS(_, name) { return this.getAttribute(name); }
+  getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); }
+  hasAttributeNS(_, name) { return this.hasAttribute(name); }
+  removeAttributeNS(_, name) { this.removeAttribute(name); }
+  setAttributeNS(_, name, value) { this.setAttribute(name, value); }
+  setAttributeNodeNS(attr) { return this.setAttributeNode(attr); }
+  /* c8 ignore stop */
+};
+
+const classNames = new WeakMap;
+
+const handler = {
+  get(target, name) {
+    return target[name];
+  },
+  set(target, name, value) {
+    target[name] = value;
+    return true;
+  }
+};
+
+/**
+ * @implements globalThis.SVGElement
+ */
+let SVGElement$1 = class SVGElement extends Element$1 {
+  constructor(ownerDocument, localName, ownerSVGElement = null) {
+    super(ownerDocument, localName);
+    this.ownerSVGElement = ownerSVGElement;
+  }
+
+  get className() {
+    if (!classNames.has(this))
+      classNames.set(this, new Proxy({baseVal: '', animVal: ''}, handler));
+    return classNames.get(this);
+  }
+
+  /* c8 ignore start */
+  set className(value) {
+    const {classList} = this;
+    classList.clear();
+    classList.add(...($String(value).split(/\s+/)));
+  }
+  /* c8 ignore stop */
+
+  get namespaceURI() {
+    return 'http://www.w3.org/2000/svg';
+  }
+
+  getAttribute(name) {
+    return name === 'class' ?
+      [...this.classList].join(' ') :
+      super.getAttribute(name);
+  }
+
+  setAttribute(name, value) {
+    if (name === 'class')
+      this.className = value;
+    else if (name === 'style') {
+      const {className} = this;
+      className.baseVal = className.animVal = value;
+    }
+    super.setAttribute(name, value);
+  }
+};
+
+/* c8 ignore start */
+const illegalConstructor = () => {
+  throw new TypeError('Illegal constructor');
+};
+
+function Attr() { illegalConstructor(); }
+setPrototypeOf(Attr, Attr$1);
+Attr.prototype = Attr$1.prototype;
+
+function CDATASection() { illegalConstructor(); }
+setPrototypeOf(CDATASection, CDATASection$1);
+CDATASection.prototype = CDATASection$1.prototype;
+
+function CharacterData() { illegalConstructor(); }
+setPrototypeOf(CharacterData, CharacterData$1);
+CharacterData.prototype = CharacterData$1.prototype;
+
+function Comment() { illegalConstructor(); }
+setPrototypeOf(Comment, Comment$2);
+Comment.prototype = Comment$2.prototype;
+
+function DocumentFragment() { illegalConstructor(); }
+setPrototypeOf(DocumentFragment, DocumentFragment$1);
+DocumentFragment.prototype = DocumentFragment$1.prototype;
+
+function DocumentType() { illegalConstructor(); }
+setPrototypeOf(DocumentType, DocumentType$1);
+DocumentType.prototype = DocumentType$1.prototype;
+
+function Element() { illegalConstructor(); }
+setPrototypeOf(Element, Element$1);
+Element.prototype = Element$1.prototype;
+
+function Node() { illegalConstructor(); }
+setPrototypeOf(Node, Node$1);
+Node.prototype = Node$1.prototype;
+
+function ShadowRoot() { illegalConstructor(); }
+setPrototypeOf(ShadowRoot, ShadowRoot$1);
+ShadowRoot.prototype = ShadowRoot$1.prototype;
+
+function Text() { illegalConstructor(); }
+setPrototypeOf(Text, Text$1);
+Text.prototype = Text$1.prototype;
+
+function SVGElement() { illegalConstructor(); }
+setPrototypeOf(SVGElement, SVGElement$1);
+SVGElement.prototype = SVGElement$1.prototype;
+/* c8 ignore stop */
+
+const Facades = {
+  Attr,
+  CDATASection,
+  CharacterData,
+  Comment,
+  DocumentFragment,
+  DocumentType,
+  Element,
+  Node,
+  ShadowRoot,
+  Text,
+  SVGElement
+};
+
+const Level0 = new WeakMap;
+const level0 = {
+  get(element, name) {
+    return Level0.has(element) && Level0.get(element)[name] || null;
+  },
+  set(element, name, value) {
+    if (!Level0.has(element))
+      Level0.set(element, {});
+    const handlers = Level0.get(element);
+    const type = name.slice(2);
+    if (handlers[name])
+      element.removeEventListener(type, handlers[name], false);
+    if ((handlers[name] = value))
+      element.addEventListener(type, value, false);
+  }
+};
+
+/**
+ * @implements globalThis.HTMLElement
+ */
+class HTMLElement extends Element$1 {
+
+  static get observedAttributes() { return []; }
+
+  constructor(ownerDocument = null, localName = '') {
+    super(ownerDocument, localName);
+
+    const ownerLess = !ownerDocument;
+    let options;
+
+    if (ownerLess) {
+      const {constructor: Class} = this;
+      if (!Classes.has(Class))
+        throw new Error('unable to initialize this Custom Element');
+      ({ownerDocument, localName, options} = Classes.get(Class));
+    }
+
+    if (ownerDocument[UPGRADE]) {
+      const {element, values} = ownerDocument[UPGRADE];
+      ownerDocument[UPGRADE] = null;
+      for (const [key, value] of values)
+        element[key] = value;
+      return element;
+    }
+
+    if (ownerLess) {
+      this.ownerDocument = this[END].ownerDocument = ownerDocument;
+      this.localName = localName;
+      customElements.set(this, {connected: false});
+      if (options.is)
+        this.setAttribute('is', options.is);
+    }
+  }
+
+  /* c8 ignore start */
+
+  /* TODO: what about these?
+  offsetHeight
+  offsetLeft
+  offsetParent
+  offsetTop
+  offsetWidth
+  */
+
+  blur() { this.dispatchEvent(new GlobalEvent('blur')); }
+  click() {
+    const clickEvent = new GlobalEvent('click', {bubbles: true, cancelable: true});
+    clickEvent.button = 0;
+
+    this.dispatchEvent(clickEvent);
+  }
+
+  // Boolean getters
+  get accessKeyLabel() {
+    const {accessKey} = this;
+    return accessKey && `Alt+Shift+${accessKey}`;
+  }
+  get isContentEditable() { return this.hasAttribute('contenteditable'); }
+
+  // Boolean Accessors
+  get contentEditable() { return booleanAttribute.get(this, 'contenteditable'); }
+  set contentEditable(value) { booleanAttribute.set(this, 'contenteditable', value); }
+  get draggable() { return booleanAttribute.get(this, 'draggable'); }
+  set draggable(value) { booleanAttribute.set(this, 'draggable', value); }
+  get hidden() { return booleanAttribute.get(this, 'hidden'); }
+  set hidden(value) { booleanAttribute.set(this, 'hidden', value); }
+  get spellcheck() { return booleanAttribute.get(this, 'spellcheck'); }
+  set spellcheck(value) { booleanAttribute.set(this, 'spellcheck', value); }
+
+  // String Accessors
+  get accessKey() { return stringAttribute.get(this, 'accesskey'); }
+  set accessKey(value) { stringAttribute.set(this, 'accesskey', value); }
+  get dir() { return stringAttribute.get(this, 'dir'); }
+  set dir(value) { stringAttribute.set(this, 'dir', value); }
+  get lang() { return stringAttribute.get(this, 'lang'); }
+  set lang(value) { stringAttribute.set(this, 'lang', value); }
+  get title() { return stringAttribute.get(this, 'title'); }
+  set title(value) { stringAttribute.set(this, 'title', value); }
+
+  // DOM Level 0
+  get onabort() { return level0.get(this, 'onabort'); }
+  set onabort(value) { level0.set(this, 'onabort', value); }
+
+  get onblur() { return level0.get(this, 'onblur'); }
+  set onblur(value) { level0.set(this, 'onblur', value); }
+
+  get oncancel() { return level0.get(this, 'oncancel'); }
+  set oncancel(value) { level0.set(this, 'oncancel', value); }
+
+  get oncanplay() { return level0.get(this, 'oncanplay'); }
+  set oncanplay(value) { level0.set(this, 'oncanplay', value); }
+
+  get oncanplaythrough() { return level0.get(this, 'oncanplaythrough'); }
+  set oncanplaythrough(value) { level0.set(this, 'oncanplaythrough', value); }
+
+  get onchange() { return level0.get(this, 'onchange'); }
+  set onchange(value) { level0.set(this, 'onchange', value); }
+
+  get onclick() { return level0.get(this, 'onclick'); }
+  set onclick(value) { level0.set(this, 'onclick', value); }
+
+  get onclose() { return level0.get(this, 'onclose'); }
+  set onclose(value) { level0.set(this, 'onclose', value); }
+
+  get oncontextmenu() { return level0.get(this, 'oncontextmenu'); }
+  set oncontextmenu(value) { level0.set(this, 'oncontextmenu', value); }
+
+  get oncuechange() { return level0.get(this, 'oncuechange'); }
+  set oncuechange(value) { level0.set(this, 'oncuechange', value); }
+
+  get ondblclick() { return level0.get(this, 'ondblclick'); }
+  set ondblclick(value) { level0.set(this, 'ondblclick', value); }
+
+  get ondrag() { return level0.get(this, 'ondrag'); }
+  set ondrag(value) { level0.set(this, 'ondrag', value); }
+
+  get ondragend() { return level0.get(this, 'ondragend'); }
+  set ondragend(value) { level0.set(this, 'ondragend', value); }
+
+  get ondragenter() { return level0.get(this, 'ondragenter'); }
+  set ondragenter(value) { level0.set(this, 'ondragenter', value); }
+
+  get ondragleave() { return level0.get(this, 'ondragleave'); }
+  set ondragleave(value) { level0.set(this, 'ondragleave', value); }
+
+  get ondragover() { return level0.get(this, 'ondragover'); }
+  set ondragover(value) { level0.set(this, 'ondragover', value); }
+
+  get ondragstart() { return level0.get(this, 'ondragstart'); }
+  set ondragstart(value) { level0.set(this, 'ondragstart', value); }
+
+  get ondrop() { return level0.get(this, 'ondrop'); }
+  set ondrop(value) { level0.set(this, 'ondrop', value); }
+
+  get ondurationchange() { return level0.get(this, 'ondurationchange'); }
+  set ondurationchange(value) { level0.set(this, 'ondurationchange', value); }
+
+  get onemptied() { return level0.get(this, 'onemptied'); }
+  set onemptied(value) { level0.set(this, 'onemptied', value); }
+
+  get onended() { return level0.get(this, 'onended'); }
+  set onended(value) { level0.set(this, 'onended', value); }
+
+  get onerror() { return level0.get(this, 'onerror'); }
+  set onerror(value) { level0.set(this, 'onerror', value); }
+
+  get onfocus() { return level0.get(this, 'onfocus'); }
+  set onfocus(value) { level0.set(this, 'onfocus', value); }
+
+  get oninput() { return level0.get(this, 'oninput'); }
+  set oninput(value) { level0.set(this, 'oninput', value); }
+
+  get oninvalid() { return level0.get(this, 'oninvalid'); }
+  set oninvalid(value) { level0.set(this, 'oninvalid', value); }
+
+  get onkeydown() { return level0.get(this, 'onkeydown'); }
+  set onkeydown(value) { level0.set(this, 'onkeydown', value); }
+
+  get onkeypress() { return level0.get(this, 'onkeypress'); }
+  set onkeypress(value) { level0.set(this, 'onkeypress', value); }
+
+  get onkeyup() { return level0.get(this, 'onkeyup'); }
+  set onkeyup(value) { level0.set(this, 'onkeyup', value); }
+
+  get onload() { return level0.get(this, 'onload'); }
+  set onload(value) { level0.set(this, 'onload', value); }
+
+  get onloadeddata() { return level0.get(this, 'onloadeddata'); }
+  set onloadeddata(value) { level0.set(this, 'onloadeddata', value); }
+
+  get onloadedmetadata() { return level0.get(this, 'onloadedmetadata'); }
+  set onloadedmetadata(value) { level0.set(this, 'onloadedmetadata', value); }
+
+  get onloadstart() { return level0.get(this, 'onloadstart'); }
+  set onloadstart(value) { level0.set(this, 'onloadstart', value); }
+
+  get onmousedown() { return level0.get(this, 'onmousedown'); }
+  set onmousedown(value) { level0.set(this, 'onmousedown', value); }
+
+  get onmouseenter() { return level0.get(this, 'onmouseenter'); }
+  set onmouseenter(value) { level0.set(this, 'onmouseenter', value); }
+
+  get onmouseleave() { return level0.get(this, 'onmouseleave'); }
+  set onmouseleave(value) { level0.set(this, 'onmouseleave', value); }
+
+  get onmousemove() { return level0.get(this, 'onmousemove'); }
+  set onmousemove(value) { level0.set(this, 'onmousemove', value); }
+
+  get onmouseout() { return level0.get(this, 'onmouseout'); }
+  set onmouseout(value) { level0.set(this, 'onmouseout', value); }
+
+  get onmouseover() { return level0.get(this, 'onmouseover'); }
+  set onmouseover(value) { level0.set(this, 'onmouseover', value); }
+
+  get onmouseup() { return level0.get(this, 'onmouseup'); }
+  set onmouseup(value) { level0.set(this, 'onmouseup', value); }
+
+  get onmousewheel() { return level0.get(this, 'onmousewheel'); }
+  set onmousewheel(value) { level0.set(this, 'onmousewheel', value); }
+
+  get onpause() { return level0.get(this, 'onpause'); }
+  set onpause(value) { level0.set(this, 'onpause', value); }
+
+  get onplay() { return level0.get(this, 'onplay'); }
+  set onplay(value) { level0.set(this, 'onplay', value); }
+
+  get onplaying() { return level0.get(this, 'onplaying'); }
+  set onplaying(value) { level0.set(this, 'onplaying', value); }
+
+  get onprogress() { return level0.get(this, 'onprogress'); }
+  set onprogress(value) { level0.set(this, 'onprogress', value); }
+
+  get onratechange() { return level0.get(this, 'onratechange'); }
+  set onratechange(value) { level0.set(this, 'onratechange', value); }
+
+  get onreset() { return level0.get(this, 'onreset'); }
+  set onreset(value) { level0.set(this, 'onreset', value); }
+
+  get onresize() { return level0.get(this, 'onresize'); }
+  set onresize(value) { level0.set(this, 'onresize', value); }
+
+  get onscroll() { return level0.get(this, 'onscroll'); }
+  set onscroll(value) { level0.set(this, 'onscroll', value); }
+
+  get onseeked() { return level0.get(this, 'onseeked'); }
+  set onseeked(value) { level0.set(this, 'onseeked', value); }
+
+  get onseeking() { return level0.get(this, 'onseeking'); }
+  set onseeking(value) { level0.set(this, 'onseeking', value); }
+
+  get onselect() { return level0.get(this, 'onselect'); }
+  set onselect(value) { level0.set(this, 'onselect', value); }
+
+  get onshow() { return level0.get(this, 'onshow'); }
+  set onshow(value) { level0.set(this, 'onshow', value); }
+
+  get onstalled() { return level0.get(this, 'onstalled'); }
+  set onstalled(value) { level0.set(this, 'onstalled', value); }
+
+  get onsubmit() { return level0.get(this, 'onsubmit'); }
+  set onsubmit(value) { level0.set(this, 'onsubmit', value); }
+
+  get onsuspend() { return level0.get(this, 'onsuspend'); }
+  set onsuspend(value) { level0.set(this, 'onsuspend', value); }
+
+  get ontimeupdate() { return level0.get(this, 'ontimeupdate'); }
+  set ontimeupdate(value) { level0.set(this, 'ontimeupdate', value); }
+
+  get ontoggle() { return level0.get(this, 'ontoggle'); }
+  set ontoggle(value) { level0.set(this, 'ontoggle', value); }
+
+  get onvolumechange() { return level0.get(this, 'onvolumechange'); }
+  set onvolumechange(value) { level0.set(this, 'onvolumechange', value); }
+
+  get onwaiting() { return level0.get(this, 'onwaiting'); }
+  set onwaiting(value) { level0.set(this, 'onwaiting', value); }
+
+  get onauxclick() { return level0.get(this, 'onauxclick'); }
+  set onauxclick(value) { level0.set(this, 'onauxclick', value); }
+
+  get ongotpointercapture() { return level0.get(this, 'ongotpointercapture'); }
+  set ongotpointercapture(value) { level0.set(this, 'ongotpointercapture', value); }
+
+  get onlostpointercapture() { return level0.get(this, 'onlostpointercapture'); }
+  set onlostpointercapture(value) { level0.set(this, 'onlostpointercapture', value); }
+
+  get onpointercancel() { return level0.get(this, 'onpointercancel'); }
+  set onpointercancel(value) { level0.set(this, 'onpointercancel', value); }
+
+  get onpointerdown() { return level0.get(this, 'onpointerdown'); }
+  set onpointerdown(value) { level0.set(this, 'onpointerdown', value); }
+
+  get onpointerenter() { return level0.get(this, 'onpointerenter'); }
+  set onpointerenter(value) { level0.set(this, 'onpointerenter', value); }
+
+  get onpointerleave() { return level0.get(this, 'onpointerleave'); }
+  set onpointerleave(value) { level0.set(this, 'onpointerleave', value); }
+
+  get onpointermove() { return level0.get(this, 'onpointermove'); }
+  set onpointermove(value) { level0.set(this, 'onpointermove', value); }
+
+  get onpointerout() { return level0.get(this, 'onpointerout'); }
+  set onpointerout(value) { level0.set(this, 'onpointerout', value); }
+
+  get onpointerover() { return level0.get(this, 'onpointerover'); }
+  set onpointerover(value) { level0.set(this, 'onpointerover', value); }
+
+  get onpointerup() { return level0.get(this, 'onpointerup'); }
+  set onpointerup(value) { level0.set(this, 'onpointerup', value); }
+  /* c8 ignore stop */
+
+}
+
+const tagName$h = 'template';
+
+/**
+ * @implements globalThis.HTMLTemplateElement
+ */
+class HTMLTemplateElement extends HTMLElement {
+  constructor(ownerDocument) {
+    super(ownerDocument, tagName$h);
+    const content = this.ownerDocument.createDocumentFragment();
+    (this[CONTENT] = content)[PRIVATE] = this;
+  }
+
+  get content() {
+    if (this.hasChildNodes() && !this[CONTENT].hasChildNodes()) {
+      for (const node of this.childNodes)
+        this[CONTENT].appendChild(node.cloneNode(true));
+    }
+    return this[CONTENT];
+  }
+}
+
+registerHTMLClass(tagName$h, HTMLTemplateElement);
+
+/**
+ * @implements globalThis.HTMLHtmlElement
+ */
+class HTMLHtmlElement extends HTMLElement {
+  constructor(ownerDocument, localName = 'html') {
+    super(ownerDocument, localName);
+  }
+}
+
+const {toString} = HTMLElement.prototype;
+
+class TextElement extends HTMLElement {
+
+  get innerHTML() { return this.textContent; }
+  set innerHTML(html) { this.textContent = html; }
+
+  toString() {
+    const outerHTML = toString.call(this.cloneNode());
+    return outerHTML.replace('><', () => `>${this.textContent}<`);
+  }
+}
+
+const tagName$g = 'script';
+
+/**
+ * @implements globalThis.HTMLScriptElement
+ */
+class HTMLScriptElement extends TextElement {
+  constructor(ownerDocument, localName = tagName$g) {
+    super(ownerDocument, localName);
+  }
+
+  get type() {
+    return stringAttribute.get(this, 'type');
+  }
+  set type(value) {
+    stringAttribute.set(this, 'type', value);
+  }
+
+  get src() {
+    return stringAttribute.get(this, 'src');
+  }
+  set src(value) {
+    stringAttribute.set(this, 'src', value);
+  }
+
+  get defer() {
+    return booleanAttribute.get(this, 'defer');
+  }
+
+  set defer(value) {
+    booleanAttribute.set(this, 'defer', value);
+  }
+
+  get crossOrigin() {
+    return stringAttribute.get(this, 'crossorigin');
+  }
+  set crossOrigin(value) {
+    stringAttribute.set(this, 'crossorigin', value);
+  }
+
+  get nomodule() {
+    return booleanAttribute.get(this, 'nomodule');
+  }
+  set nomodule(value) {
+    booleanAttribute.set(this, 'nomodule', value);
+  }
+
+  get referrerPolicy() {
+    return stringAttribute.get(this, 'referrerpolicy');
+  }
+  set referrerPolicy(value) {
+    stringAttribute.set(this, 'referrerpolicy', value);
+  }
+
+  get nonce() {
+    return stringAttribute.get(this, 'nonce');
+  }
+  set nonce(value) {
+    stringAttribute.set(this, 'nonce', value);
+  }
+
+  get async() {
+    return booleanAttribute.get(this, 'async');
+  }
+  set async(value) {
+    booleanAttribute.set(this, 'async', value);
+  }
+
+  get text() { return this.textContent; }
+  set text(content) { this.textContent = content; }
+}
+
+registerHTMLClass(tagName$g, HTMLScriptElement);
+
+/**
+ * @implements globalThis.HTMLFrameElement
+ */
+class HTMLFrameElement extends HTMLElement {
+  constructor(ownerDocument, localName = 'frame') {
+    super(ownerDocument, localName);
+  }
+}
+
+const tagName$f = 'iframe';
+
+/**
+ * @implements globalThis.HTMLIFrameElement
+ */
+class HTMLIFrameElement extends HTMLElement {
+  constructor(ownerDocument, localName = tagName$f) {
+    super(ownerDocument, localName);
+  }
+
+  /* c8 ignore start */
+  get src() { return stringAttribute.get(this, 'src'); }
+  set src(value) { stringAttribute.set(this, 'src', value); }
+
+  get srcdoc() { return stringAttribute.get(this, "srcdoc"); }
+  set srcdoc(value) { stringAttribute.set(this, "srcdoc", value); }
+
+  get name() { return stringAttribute.get(this, "name"); }
+  set name(value) { stringAttribute.set(this, "name", value); }
+
+  get allow() { return stringAttribute.get(this, "allow"); }
+  set allow(value) { stringAttribute.set(this, "allow", value); }
+
+  get allowFullscreen() { return booleanAttribute.get(this, "allowfullscreen"); }
+  set allowFullscreen(value) { booleanAttribute.set(this, "allowfullscreen", value); }
+  
+  get referrerPolicy() { return stringAttribute.get(this, "referrerpolicy"); }
+  set referrerPolicy(value) { stringAttribute.set(this, "referrerpolicy", value); }
+  
+  get loading() { return stringAttribute.get(this, "loading"); }
+  set loading(value) { stringAttribute.set(this, "loading", value); }
+  /* c8 ignore stop */
+}
+
+registerHTMLClass(tagName$f, HTMLIFrameElement);
+
+/**
+ * @implements globalThis.HTMLObjectElement
+ */
+class HTMLObjectElement extends HTMLElement {
+  constructor(ownerDocument, localName = 'object') {
+    super(ownerDocument, localName);
+  }
+}
+
+/**
+ * @implements globalThis.HTMLHeadElement
+ */
+class HTMLHeadElement extends HTMLElement {
+  constructor(ownerDocument, localName = 'head') {
+    super(ownerDocument, localName);
+  }
+}
+
+/**
+ * @implements globalThis.HTMLBodyElement
+ */
+class HTMLBodyElement extends HTMLElement {
+  constructor(ownerDocument, localName = 'body') {
+    super(ownerDocument, localName);
+  }
+}
 
 const tagName$e = 'style';
 
@@ -17986,7 +18166,7 @@ class HTMLStyleElement extends TextElement {
     if (sheet !== null) {
       return sheet;
     }
-    return this[SHEET] = parse$1(this.textContent);
+    return this[SHEET] = lazy('cssomnom/parse').parse(this.textContent);
   }
 
   get innerHTML() {
