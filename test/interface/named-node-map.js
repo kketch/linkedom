@@ -93,9 +93,10 @@ assert(!!document.documentElement.childElementCount, true, 'childElementCount');
 document.documentElement.setAttributeNode(klass);
 assert(document.documentElement.className, 'b c', 'moved attribute');
 
-// className and classList stay in sync whichever one is written
+// className and classList stay in sync whichever one is written, and a
+// classList that was read stays the same, live object
 {
-  const {document} = parseHTML('<html><p></p></html>');
+  const {document, customElements, HTMLElement} = parseHTML('<html><p></p></html>');
   const p = document.querySelector('p');
   const list = p.classList;
   list.add('a');
@@ -103,13 +104,48 @@ assert(document.documentElement.className, 'b c', 'moved attribute');
   assert(p.className, 'a b', 'classList.add writes the attribute');
   assert(p.classList === list, true, 'classList is kept while it is written');
   p.className = 'c d';
-  assert(p.classList.contains('a'), false, 'className resets classList');
-  assert([...p.classList].join(), 'c,d', 'classList from className');
-  p.setAttribute('class', 'e');
-  assert(p.classList.value, 'e', 'classList from setAttribute');
-  p.classList.toggle('f');
-  assert(p.getAttribute('class'), 'e f', 'toggle writes the attribute');
+  assert(p.classList === list, true, 'className keeps the classList object');
+  assert(list.contains('a'), false, 'className updates the classList');
+  assert([...list].join(), 'c,d', 'classList from className');
+  list.add('e');
+  assert(p.className, 'c d e', 'an old classList reference adds to the new value');
+  p.setAttribute('class', 'f');
+  assert(list.value, 'f', 'classList from setAttribute');
+  p.getAttributeNode('class').value = 'g h';
+  assert(list.value, 'g h', 'classList from Attr.value');
+  list.toggle('i');
+  assert(p.getAttribute('class'), 'g h i', 'toggle writes the attribute');
   p.removeAttribute('class');
-  assert(p.classList.length, 0, 'classList empty after removeAttribute');
+  assert(list.length, 0, 'classList empty after removeAttribute');
   assert(p.outerHTML, '<p></p>', 'no class attribute');
+  p.className = 'j';
+  assert(p.classList === list && list.value, 'j', 'classList follows an attribute added again');
+
+  // read before the element had a class attribute
+  const div = document.createElement('div');
+  const initial = div.classList;
+  div.className = 'new';
+  initial.add('extra');
+  assert(div.className, 'new extra', 'a classList read before the attribute existed');
+  assert(div.classList === initial, true, 'same classList');
+
+  // className converts like the DOM
+  const fresh = document.createElement('p');
+  fresh.className = undefined;
+  assert(fresh.className, 'undefined', 'className = undefined');
+  fresh.className = null;
+  assert(fresh.className, 'null', 'className = null');
+
+  // a custom element's callback sees the new classList
+  const seen = [];
+  customElements.define('x-watch-class', class extends HTMLElement {
+    static get observedAttributes() { return ['class']; }
+    attributeChangedCallback(name, old, value) { seen.push(value + ':' + this.classList.value); }
+  });
+  const watched = document.createElement('x-watch-class');
+  watched.className = 'old';
+  watched.classList.contains('old');
+  seen.length = 0;
+  watched.className = 'new';
+  assert(seen.join(), 'new:new', 'callback sees the new classList');
 }

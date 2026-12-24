@@ -41,12 +41,27 @@ const emptyAttributes = new Set([
 ]);
 exports.emptyAttributes = emptyAttributes;
 
+// A classList that was read stays the same object and follows the class
+// attribute; one that was never read is not created.
+const {add: addToken, clear: clearTokens} = Set.prototype;
+const syncClassList = (element, value) => {
+  const list = element[CLASS_LIST];
+  if (list) {
+    clearTokens.call(list);
+    for (const token of value.split(/\s+/)) {
+      if (token)
+        addToken.call(list, token);
+    }
+  }
+};
+exports.syncClassList = syncClassList;
+
 const setAttribute = (element, attribute) => {
   const {[VALUE]: value, name} = attribute;
   attribute.ownerElement = element;
   knownSiblings(element, attribute, element[NEXT]);
   if (name === 'class')
-    element[CLASS_LIST] = null;
+    syncClassList(element, value);
   moAttributes(element, name, null);
   ceAttributes(element, name, null, value);
 };
@@ -57,7 +72,7 @@ const removeAttribute = (element, attribute) => {
   knownAdjacent(attribute[PREV], attribute[NEXT]);
   attribute.ownerElement = attribute[PREV] = attribute[NEXT] = null;
   if (name === 'class')
-    element[CLASS_LIST] = null;
+    syncClassList(element, '');
   moAttributes(element, name, value);
   ceAttributes(element, name, value, null);
 };

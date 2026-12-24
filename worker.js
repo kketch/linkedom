@@ -17477,12 +17477,26 @@ const emptyAttributes = new Set([
   'truespeed'
 ]);
 
+// A classList that was read stays the same object and follows the class
+// attribute; one that was never read is not created.
+const {add: addToken, clear: clearTokens} = Set.prototype;
+const syncClassList = (element, value) => {
+  const list = element[CLASS_LIST];
+  if (list) {
+    clearTokens.call(list);
+    for (const token of value.split(/\s+/)) {
+      if (token)
+        addToken.call(list, token);
+    }
+  }
+};
+
 const setAttribute = (element, attribute) => {
   const {[VALUE]: value, name} = attribute;
   attribute.ownerElement = element;
   knownSiblings(element, attribute, element[NEXT]);
   if (name === 'class')
-    element[CLASS_LIST] = null;
+    syncClassList(element, value);
   attributeChangedCallback(element, name, null);
   attributeChangedCallback$1(element, name, null, value);
 };
@@ -17492,7 +17506,7 @@ const removeAttribute = (element, attribute) => {
   knownAdjacent(attribute[PREV], attribute[NEXT]);
   attribute.ownerElement = attribute[PREV] = attribute[NEXT] = null;
   if (name === 'class')
-    element[CLASS_LIST] = null;
+    syncClassList(element, '');
   attributeChangedCallback(element, name, value);
   attributeChangedCallback$1(element, name, value, null);
 };
@@ -17862,6 +17876,8 @@ let Attr$1 = class Attr extends Node$1 {
     this[VALUE] = $String(newValue);
     this[CHANGED] = true;
     if (ownerElement) {
+      if (name === 'class')
+        syncClassList(ownerElement, this[VALUE]);
       attributeChangedCallback(ownerElement, name, oldValue);
       attributeChangedCallback$1(ownerElement, name, oldValue, this[VALUE]);
     }
@@ -18701,14 +18717,11 @@ const update = self => {
   const attribute = ownerElement.getAttributeNode('class');
   if (attribute)
     attribute.value = value;
-  else {
+  else
     setAttribute(
       ownerElement,
       new Attr$1(ownerElement.ownerDocument, 'class', value)
     );
-    // adding the attribute resets the element's classList: keep this one
-    ownerElement[CLASS_LIST] = self;
-  }
 };
 
 /**
@@ -19099,7 +19112,7 @@ let Element$1 = class Element extends ParentNode {
     const attribute = this.getAttributeNode('class');
     return attribute ? attribute.value : '';
   }
-  set className(value) { this.setAttribute('class', value); }
+  set className(value) { this.setAttribute('class', String(value)); }
 
   get nodeName() { return localCase(this); }
   get tagName() { return localCase(this); }
@@ -19269,12 +19282,8 @@ let Element$1 = class Element extends ParentNode {
 
   setAttribute(name, value) {
     const attribute = this.getAttributeNode(name);
-    if (attribute) {
+    if (attribute)
       attribute.value = value;
-      // classList is built again from the attribute when it is next read
-      if (name === 'class')
-        this[CLASS_LIST] = null;
-    }
     else
       setAttribute(this, new Attr$1(this.ownerDocument, name, value));
   }

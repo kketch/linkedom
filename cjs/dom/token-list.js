@@ -1,5 +1,5 @@
 'use strict';
-const {CLASS_LIST, OWNER_ELEMENT} = require('../shared/symbols.js');
+const {OWNER_ELEMENT} = require('../shared/symbols.js');
 const {setAttribute} = require('../shared/attributes.js');
 
 const {Attr} = require('../interface/attr.js');
@@ -17,14 +17,11 @@ const update = self => {
   const attribute = ownerElement.getAttributeNode('class');
   if (attribute)
     attribute.value = value;
-  else {
+  else
     setAttribute(
       ownerElement,
       new Attr(ownerElement.ownerDocument, 'class', value)
     );
-    // adding the attribute resets the element's classList: keep this one
-    ownerElement[CLASS_LIST] = self;
-  }
 };
 
 /**

@@ -3,7 +3,7 @@ const {ATTRIBUTE_NODE} = require('../shared/constants.js');
 const {CHANGED, VALUE} = require('../shared/symbols.js');
 const {String, ignoreCase} = require('../shared/utils.js');
 const {attrAsJSON} = require('../shared/jsdon.js');
-const {emptyAttributes} = require('../shared/attributes.js');
+const {emptyAttributes, syncClassList} = require('../shared/attributes.js');
 
 const {attributeChangedCallback: moAttributes} = require('./mutation-observer.js');
 const {attributeChangedCallback: ceAttributes} = require('./custom-element-registry.js');
@@ -31,6 +31,8 @@ class Attr extends Node {
     this[VALUE] = String(newValue);
     this[CHANGED] = true;
     if (ownerElement) {
+      if (name === 'class')
+        syncClassList(ownerElement, this[VALUE]);
       moAttributes(ownerElement, name, oldValue);
       ceAttributes(ownerElement, name, oldValue, this[VALUE]);
     }

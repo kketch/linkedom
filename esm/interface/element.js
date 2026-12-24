@@ -111,7 +111,7 @@ export class Element extends ParentNode {
     const attribute = this.getAttributeNode('class');
     return attribute ? attribute.value : '';
   }
-  set className(value) { this.setAttribute('class', value); }
+  set className(value) { this.setAttribute('class', String(value)); }
 
   get nodeName() { return localCase(this); }
   get tagName() { return localCase(this); }
@@ -281,12 +281,8 @@ export class Element extends ParentNode {
 
   setAttribute(name, value) {
     const attribute = this.getAttributeNode(name);
-    if (attribute) {
+    if (attribute)
       attribute.value = value;
-      // classList is built again from the attribute when it is next read
-      if (name === 'class')
-        this[CLASS_LIST] = null;
-    }
     else
       setAttribute(this, new Attr(this.ownerDocument, name, value));
   }

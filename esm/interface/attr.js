@@ -2,7 +2,7 @@ import {ATTRIBUTE_NODE} from '../shared/constants.js';
 import {CHANGED, VALUE} from '../shared/symbols.js';
 import {String, ignoreCase} from '../shared/utils.js';
 import {attrAsJSON} from '../shared/jsdon.js';
-import {emptyAttributes} from '../shared/attributes.js';
+import {emptyAttributes, syncClassList} from '../shared/attributes.js';
 
 import {attributeChangedCallback as moAttributes} from './mutation-observer.js';
 import {attributeChangedCallback as ceAttributes} from './custom-element-registry.js';
@@ -30,6 +30,8 @@ export class Attr extends Node {
     this[VALUE] = String(newValue);
     this[CHANGED] = true;
     if (ownerElement) {
+      if (name === 'class')
+        syncClassList(ownerElement, this[VALUE]);
       moAttributes(ownerElement, name, oldValue);
       ceAttributes(ownerElement, name, oldValue, this[VALUE]);
     }
