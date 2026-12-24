@@ -435,7 +435,7 @@ export class Element extends ParentNode {
 
   // <custom>
   toString() {
-    const out = [];
+    let out = '';
     const {[END]: end} = this;
     let next = {[NEXT]: this};
     let isOpened = false;
@@ -450,7 +450,7 @@ export class Element extends ParentNode {
             case ' style':
               break;
             default:
-              out.push(attr);
+              out += attr;
           }
           break;
         }
@@ -458,39 +458,39 @@ export class Element extends ParentNode {
           const start = next[START];
           if (isOpened) {
             if ('ownerSVGElement' in start)
-              out.push(' />');
+              out += ' />';
             else if (isVoid(start))
-              out.push(ignoreCase(start) ? '>' : ' />');
+              out += ignoreCase(start) ? '>' : ' />';
             else
-              out.push(`></${start.localName}>`);
+              out += `></${start.localName}>`;
             isOpened = false;
           }
           else
-            out.push(`</${start.localName}>`);
+            out += `</${start.localName}>`;
           break;
         }
         case ELEMENT_NODE:
           if (isOpened)
-            out.push('>');
+            out += '>';
           if (next.toString !== this.toString) {
-            out.push(next.toString());
+            out += next.toString();
             next = next[END];
             isOpened = false;
           }
           else {
-            out.push(`<${next.localName}`);
+            out += `<${next.localName}`;
             isOpened = true;
           }
           break;
         case TEXT_NODE:
         case COMMENT_NODE:
         case CDATA_SECTION_NODE:
-          out.push((isOpened ? '>' : '') + next);
+          out += (isOpened ? '>' : '') + next;
           isOpened = false;
           break;
       }
     } while (next !== end);
-    return out.join('');
+    return out;
   }
 
   toJSON() {
