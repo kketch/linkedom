@@ -1,4 +1,4 @@
-import * as CSSselect from 'css-select';
+import {lazy} from './lazy.js';
 
 import {ELEMENT_NODE, TEXT_NODE} from './constants.js';
 import {ignoreCase} from './utils.js';
@@ -97,7 +97,7 @@ const adapter = {
   findOne
 };
 
-export const prepareMatch = (element, selectors) => CSSselect.compile(
+export const prepareMatch = (element, selectors) => lazy('css-select').compile(
   selectors,
   {
     context: selectors.includes(':scope') ? element : void 0,
@@ -106,7 +106,7 @@ export const prepareMatch = (element, selectors) => CSSselect.compile(
   }
 );
 
-export const matches = (element, selectors) => CSSselect.is(
+export const matches = (element, selectors) => lazy('css-select').is(
   element,
   selectors,
   {

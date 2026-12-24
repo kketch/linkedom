@@ -1,5 +1,5 @@
 'use strict';
-const CSSselect = require('css-select');
+const {lazy} = require('./lazy.js');
 
 const {ELEMENT_NODE, TEXT_NODE} = require('./constants.js');
 const {ignoreCase} = require('./utils.js');
@@ -98,7 +98,7 @@ const adapter = {
   findOne
 };
 
-const prepareMatch = (element, selectors) => CSSselect.compile(
+const prepareMatch = (element, selectors) => lazy('css-select').compile(
   selectors,
   {
     context: selectors.includes(':scope') ? element : void 0,
@@ -108,7 +108,7 @@ const prepareMatch = (element, selectors) => CSSselect.compile(
 );
 exports.prepareMatch = prepareMatch;
 
-const matches = (element, selectors) => CSSselect.is(
+const matches = (element, selectors) => lazy('css-select').is(
   element,
   selectors,
   {

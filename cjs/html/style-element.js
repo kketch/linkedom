@@ -1,5 +1,5 @@
 'use strict';
-const {parse} = require('cssomnom/parse');
+const {lazy} = require('../shared/lazy.js');
 
 const {registerHTMLClass} = require('../shared/register-html-class.js');
 const {SHEET} = require('../shared/symbols.js');
@@ -22,7 +22,7 @@ class HTMLStyleElement extends TextElement {
     if (sheet !== null) {
       return sheet;
     }
-    return this[SHEET] = parse(this.textContent);
+    return this[SHEET] = lazy('cssomnom/parse').parse(this.textContent);
   }
 
   get innerHTML() {
