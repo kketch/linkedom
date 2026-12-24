@@ -46,7 +46,7 @@ const setAttribute = (element, attribute) => {
   attribute.ownerElement = element;
   knownSiblings(element, attribute, element[NEXT]);
   if (name === 'class')
-    element.className = value;
+    element[CLASS_LIST] = null;
   moAttributes(element, name, null);
   ceAttributes(element, name, null, value);
 };

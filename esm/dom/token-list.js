@@ -1,4 +1,4 @@
-import {OWNER_ELEMENT} from '../shared/symbols.js';
+import {CLASS_LIST, OWNER_ELEMENT} from '../shared/symbols.js';
 import {setAttribute} from '../shared/attributes.js';
 
 import {Attr} from '../interface/attr.js';
@@ -11,15 +11,19 @@ const addTokens = (self, tokens) => {
   }
 };
 
-const update = ({[OWNER_ELEMENT]: ownerElement, value}) => {
+const update = self => {
+  const {[OWNER_ELEMENT]: ownerElement, value} = self;
   const attribute = ownerElement.getAttributeNode('class');
   if (attribute)
     attribute.value = value;
-  else
+  else {
     setAttribute(
       ownerElement,
       new Attr(ownerElement.ownerDocument, 'class', value)
     );
+    // adding the attribute resets the element's classList: keep this one
+    ownerElement[CLASS_LIST] = self;
+  }
 };
 
 /**
