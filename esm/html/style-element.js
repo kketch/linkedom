@@ -1,4 +1,4 @@
-import {parse} from 'cssomnom/parse';
+import {lazy} from '../shared/lazy.js';
 
 import {registerHTMLClass} from '../shared/register-html-class.js';
 import {SHEET} from '../shared/symbols.js';
@@ -21,7 +21,7 @@ class HTMLStyleElement extends TextElement {
     if (sheet !== null) {
       return sheet;
     }
-    return this[SHEET] = parse(this.textContent);
+    return this[SHEET] = lazy('cssomnom/parse').parse(this.textContent);
   }
 
   get innerHTML() {

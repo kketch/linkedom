@@ -11,7 +11,8 @@ const addTokens = (self, tokens) => {
   }
 };
 
-const update = ({[OWNER_ELEMENT]: ownerElement, value}) => {
+const update = self => {
+  const {[OWNER_ELEMENT]: ownerElement, value} = self;
   const attribute = ownerElement.getAttributeNode('class');
   if (attribute)
     attribute.value = value;

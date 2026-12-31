@@ -1,14 +1,11 @@
 'use strict';
-const HTMLParser2 = require('htmlparser2');
-
 const {ELEMENT_NODE, SVG_NAMESPACE} = require('./constants.js');
 const {CUSTOM_ELEMENTS, PREV, END, VALUE} = require('./symbols.js');
 const {keys} = require('./object.js');
 
 const {knownBoundaries, knownSiblings} = require('./utils.js');
+const {lazy} = require('./lazy.js');
 const {attributeChangedCallback, connectedCallback} = require('../interface/custom-element-registry.js');
-
-const {Parser} = HTMLParser2;
 
 // import {Mime} from './mime.js';
 // const VOID_SOURCE = Mime['text/html'].voidElements.source.slice(4, -2);
@@ -49,6 +46,7 @@ const parseFromString = (document, isHTML, markupLanguage) => {
 
   notParsing = false;
 
+  const {Parser} = lazy('htmlparser2');
   const content = new Parser({
     // <!DOCTYPE ...>
     onprocessinginstruction(name, data) {

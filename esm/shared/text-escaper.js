@@ -2,6 +2,7 @@ const {replace} = '';
 
 // escape
 const ca = /[<>&\xA0]/g;
+const has = /[<>&\xA0]/;
 
 const esca = {
   '\xA0': '&#160;',
@@ -19,4 +20,5 @@ const pe = m => esca[m];
  *  the input type is unexpected, except for boolean and numbers,
  *  converted as string.
  */
-export const escape = es => replace.call(es, ca, pe);
+export const escape = es => typeof es === 'string' && !has.test(es) ?
+  es : replace.call(es, ca, pe);

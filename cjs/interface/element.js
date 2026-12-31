@@ -24,8 +24,7 @@ const {
   htmlToFragment,
   ignoreCase,
   knownAdjacent,
-  localCase,
-  String
+  localCase
 } = require('../shared/utils.js');
 
 const {elementAsJSON} = require('../shared/jsdon.js');
@@ -106,12 +105,11 @@ class Element extends ParentNode {
   get id() { return stringAttribute.get(this, 'id'); }
   set id(value) { stringAttribute.set(this, 'id', value); }
 
-  get className() { return this.classList.value; }
-  set className(value) {
-    const {classList} = this;
-    classList.clear();
-    classList.add(...(String(value).split(/\s+/)));
+  get className() {
+    const attribute = this.getAttributeNode('class');
+    return attribute ? attribute.value : '';
   }
+  set className(value) { this.setAttribute('class', String(value)); }
 
   get nodeName() { return localCase(this); }
   get tagName() { return localCase(this); }
@@ -280,15 +278,11 @@ class Element extends ParentNode {
   }
 
   setAttribute(name, value) {
-    if (name === 'class')
-      this.className = value;
-    else {
-      const attribute = this.getAttributeNode(name);
-      if (attribute)
-        attribute.value = value;
-      else
-        setAttribute(this, new Attr(this.ownerDocument, name, value));
-    }
+    const attribute = this.getAttributeNode(name);
+    if (attribute)
+      attribute.value = value;
+    else
+      setAttribute(this, new Attr(this.ownerDocument, name, value));
   }
 
   setAttributeNode(attribute) {
@@ -435,7 +429,7 @@ class Element extends ParentNode {
 
   // <custom>
   toString() {
-    const out = [];
+    let out = '';
     const {[END]: end} = this;
     let next = {[NEXT]: this};
     let isOpened = false;
@@ -450,7 +444,7 @@ class Element extends ParentNode {
             case ' style':
               break;
             default:
-              out.push(attr);
+              out += attr;
           }
           break;
         }
@@ -458,39 +452,39 @@ class Element extends ParentNode {
           const start = next[START];
           if (isOpened) {
             if ('ownerSVGElement' in start)
-              out.push(' />');
+              out += ' />';
             else if (isVoid(start))
-              out.push(ignoreCase(start) ? '>' : ' />');
+              out += ignoreCase(start) ? '>' : ' />';
             else
-              out.push(`></${start.localName}>`);
+              out += `></${start.localName}>`;
             isOpened = false;
           }
           else
-            out.push(`</${start.localName}>`);
+            out += `</${start.localName}>`;
           break;
         }
         case ELEMENT_NODE:
           if (isOpened)
-            out.push('>');
+            out += '>';
           if (next.toString !== this.toString) {
-            out.push(next.toString());
+            out += next.toString();
             next = next[END];
             isOpened = false;
           }
           else {
-            out.push(`<${next.localName}`);
+            out += `<${next.localName}`;
             isOpened = true;
           }
           break;
         case TEXT_NODE:
         case COMMENT_NODE:
         case CDATA_SECTION_NODE:
-          out.push((isOpened ? '>' : '') + next);
+          out += (isOpened ? '>' : '') + next;
           isOpened = false;
           break;
       }
     } while (next !== end);
-    return out.join('');
+    return out;
   }
 
   toJSON() {

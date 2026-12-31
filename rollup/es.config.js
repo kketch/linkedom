@@ -18,9 +18,12 @@ export default {
 
 function shims() {
   return {
-    resolveId(specifier) {
+    resolveId(specifier, importer) {
       if(specifier.endsWith('canvas.cjs')) {
         return 'shim:canvas';
+      }
+      if(specifier.endsWith('/lazy.js') && importer && importer.includes('/esm/')) {
+        return this.resolve(specifier.replace(/lazy\.js$/, 'lazy-static.js'), importer);
       }
     },
     load(id) {
